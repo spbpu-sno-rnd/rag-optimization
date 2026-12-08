@@ -12,6 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+if __package__:
+    from .dataset_policy import EXCLUDED_DATASETS
+else:
+    from dataset_policy import EXCLUDED_DATASETS
+
 
 ROOT = Path(__file__).resolve().parent
 DATASETS = ROOT / "datasets"
@@ -216,6 +221,11 @@ def main() -> int:
     dataset = (DATASETS / args.dataset).resolve()
     if dataset.parent != DATASETS.resolve() or not dataset.is_dir():
         parser.error(f"unknown dataset {args.dataset!r}")
+    if args.dataset in EXCLUDED_DATASETS:
+        parser.error(
+            f"dataset {args.dataset!r} is excluded from experiments: "
+            f"{EXCLUDED_DATASETS[args.dataset]}"
+        )
 
     query_path = dataset / "queries.jsonl"
     if not query_path.is_file():

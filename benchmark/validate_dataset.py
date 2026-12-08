@@ -6,6 +6,11 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+if __package__:
+    from .dataset_policy import EXCLUDED_DATASETS
+else:
+    from dataset_policy import EXCLUDED_DATASETS
+
 
 ROOT = Path(__file__).resolve().parent
 DATASETS = ROOT / "datasets"
@@ -25,6 +30,7 @@ QUERY_FIELDS = {
     "gold_evidence",
     "required_facts",
 }
+MIN_TEST_CASES_PER_CATEGORY = 10
 
 
 class DatasetError(ValueError):
@@ -73,6 +79,7 @@ def validate_queries(
         raise DatasetError(f"{dataset.name}: queries.jsonl is missing")
 
     seen_ids = set()
+    seen_queries = {}
     categories = Counter()
     split_categories = Counter()
     with queries_path.open(encoding="utf-8") as queries:
@@ -99,6 +106,16 @@ def validate_queries(
             query_text = case["query"]
             if not isinstance(query_text, str) or not query_text.strip():
                 fail(dataset, line_number, "query must be a non-empty string")
+            normalized_query = " ".join(query_text.casefold().split())
+            if normalized_query in seen_queries:
+                previous_line = seen_queries[normalized_query]
+                fail(
+                    dataset,
+                    line_number,
+                    f"duplicate query after whitespace/case normalization "
+                    f"(first seen on line {previous_line})",
+                )
+            seen_queries[normalized_query] = line_number
             category = case["category"]
             if not isinstance(category, str) or category not in CATEGORIES:
                 fail(dataset, line_number, f"unsupported category {category!r}")
@@ -241,6 +258,8 @@ def audit_dataset(dataset: Path) -> bool:
         extension for extension in extensions if extension not in SUPPORTED_EXTENSIONS
     )
     print(f"{dataset.name}: corpus files={len(files)}, formats={dict(sorted(extensions.items()))}")
+    if dataset.name in EXCLUDED_DATASETS:
+        print(f"  excluded from experiment: {EXCLUDED_DATASETS[dataset.name]}")
     prepared_count = validate_prepared_manifest(dataset, files)
     if prepared_count is not None:
         print(f"  prepared corpus READY ({prepared_count} source mappings)")
@@ -264,6 +283,14 @@ def audit_dataset(dataset: Path) -> bool:
         f"splits={dict(sorted(split_counts.items()))})"
     )
     return not unsupported or prepared_count is not None
+
+
+def find_test_category_shortfalls(test_counts: Counter) -> dict[str, int]:
+    return {
+        category: MIN_TEST_CASES_PER_CATEGORY - test_counts[category]
+        for category in sorted(CATEGORIES)
+        if test_counts[category] < MIN_TEST_CASES_PER_CATEGORY
+    }
 
 
 def main() -> int:
@@ -291,7 +318,31 @@ def main() -> int:
             print(f"FAIL {error}", file=sys.stderr)
             failures.append(dataset.name)
 
-    if failures or blocked:
+    coverage_failures = {}
+    if not failures and not args.dataset:
+        test_counts = Counter()
+        for dataset in datasets:
+            if dataset.name in EXCLUDED_DATASETS:
+                continue
+            with (dataset / "queries.jsonl").open(encoding="utf-8") as queries:
+                for line in queries:
+                    case = json.loads(line)
+                    if case["split"] == "test":
+                        test_counts[case["category"]] += 1
+        coverage_failures = find_test_category_shortfalls(test_counts)
+        print(f"Included test cases by category: {dict(sorted(test_counts.items()))}")
+        if coverage_failures:
+            shortfalls = ", ".join(
+                f"{category}: +{count}"
+                for category, count in coverage_failures.items()
+            )
+            print(
+                f"Test coverage below {MIN_TEST_CASES_PER_CATEGORY} per category: "
+                f"{shortfalls}",
+                file=sys.stderr,
+            )
+
+    if failures or blocked or coverage_failures:
         if blocked:
             print(f"Needs preprocessing: {', '.join(blocked)}")
         if failures:
