@@ -73,6 +73,8 @@ func TestCanonicalAliasesAndEvidence(t *testing.T) {
 func TestQueryContextContract(t *testing.T) {
 	vector := make([]float32, 384)
 	vector[0] = 1
+	extractionCalls := 0
+	extractionUnavailable := false
 	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/count":
@@ -80,6 +82,11 @@ func TestQueryContextContract(t *testing.T) {
 		case "/embed":
 			_ = json.NewEncoder(w).Encode(map[string]any{"embedding": vector})
 		case "/api/chat":
+			if extractionUnavailable {
+				http.Error(w, "entity extraction unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			extractionCalls++
 			_, _ = fmt.Fprint(w, `{"message":{"content":"{\"entities\":[],\"relations\":[]}"}}`)
 		default:
 			http.NotFound(w, r)
@@ -109,6 +116,19 @@ func TestQueryContextContract(t *testing.T) {
 	}
 	if len(result.Embedding) != 384 || result.Entities == nil || len(result.Entities) != 0 {
 		t.Fatalf("bad response: %d dimensions, entities %v", len(result.Embedding), result.Entities)
+	}
+	if extractionCalls != 1 {
+		t.Fatalf("entity extraction calls = %d, want 1", extractionCalls)
+	}
+
+	extractionUnavailable = true
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/query-context", strings.NewReader(`{"query":"What are the global trends?","include_entities":false}`)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("embedding-only HTTP %d: %s", response.Code, response.Body.String())
+	}
+	if extractionCalls != 1 {
+		t.Fatalf("embedding-only query performed entity extraction; calls = %d", extractionCalls)
 	}
 }
 

@@ -105,7 +105,8 @@ func queryHandler(model *modelClient, aliases map[string]string) http.Handler {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		decoder.DisallowUnknownFields()
 		var request struct {
-			Query string `json:"query"`
+			Query           string `json:"query"`
+			IncludeEntities *bool  `json:"include_entities,omitempty"`
 		}
 		if err := decoder.Decode(&request); err != nil {
 			http.Error(w, "invalid JSON request", http.StatusBadRequest)
@@ -142,15 +143,20 @@ func queryHandler(model *modelClient, aliases map[string]string) http.Handler {
 			http.Error(w, "embedding unavailable: "+err.Error(), http.StatusServiceUnavailable)
 			return
 		}
-		extracted, err := model.extract(r.Context(), request.Query, true)
-		if err != nil {
-			http.Error(w, "entity extraction unavailable: "+err.Error(), http.StatusServiceUnavailable)
-			return
+		includeEntities := request.IncludeEntities == nil || *request.IncludeEntities
+		entities := []string{}
+		if includeEntities {
+			extracted, err := model.extract(r.Context(), request.Query, true)
+			if err != nil {
+				http.Error(w, "entity extraction unavailable: "+err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			entities = canonicalEntities(request.Query, extracted.Entities, aliases)
 		}
 		response := struct {
 			Embedding []float32 `json:"embedding"`
 			Entities  []string  `json:"entities"`
-		}{embedding, canonicalEntities(request.Query, extracted.Entities, aliases)}
+		}{embedding, entities}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
 	})
