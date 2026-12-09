@@ -134,7 +134,8 @@ rag-optimization/
 │   ├── datasets/             # корпуса и вопросы датасетов
 │   ├── prepare_corpus.py     # PDF/Office → Markdown для бенчмарка
 │   ├── validate_dataset.py   # проверка разметки и форматов
-│   └── run_retrieval.py      # живое сравнение vector/graph/hybrid
+│   ├── run_retrieval.py      # живое сравнение vector/graph/hybrid
+│   └── run_answer_evaluation.py # генерация и оценка реальных ответов
 ├── ingestion-service/
 │   ├── corpus/               # исходный пилотный Markdown-корпус
 │   ├── model-worker/
@@ -174,14 +175,17 @@ retrieval-service :8080
     └── графовый поиск → Neo4j :7687
 ```
 
+Для генерации вызывается POST /v1/answer: retrieval-service передаёт найденный контекст
+локальной модели Ollama и возвращает ответ вместе с теми же чанками и фактами.
+
 Основные адреса:
 
 | Компонент | Адрес | Назначение |
 |---|---|---|
-| Retrieval API | `http://127.0.0.1:8080` | Поиск и итоговый JSON |
+| Retrieval API | `http://127.0.0.1:8080` | Поиск (`/v1/search`) и генерация с сохранённым контекстом (`/v1/answer`) |
 | Ingestion API | `http://127.0.0.1:8081` | Эмбеддинг запроса и сущности |
 | E5 worker | `http://127.0.0.1:8082` | Эмбеддинги `intfloat/multilingual-e5-small` |
-| Ollama API | `http://127.0.0.1:11434` | Извлечение сущностей и связей |
+| Ollama API | `http://127.0.0.1:11434` | Извлечение сущностей/связей, генерация и judge-оценка |
 | Qdrant REST | `http://127.0.0.1:6333` | Векторное хранилище |
 | Qdrant gRPC | `127.0.0.1:6334` | Дополнительный протокол, обычно не нужен |
 | Neo4j Bolt | `bolt://127.0.0.1:7687` | Графовая база для Go-сервисов |
@@ -439,6 +443,10 @@ Set-Location "C:\путь\к\rag-optimization\retrieval-service"
 $env:NEO4J_PASSWORD = "local-dev-password"
 $env:INGESTION_URL = "http://127.0.0.1:8081"
 $env:INGESTION_TIMEOUT = "50s"
+$env:OLLAMA_URL = "http://127.0.0.1:11434"
+$env:GENERATION_MODEL = "qwen2.5:3b"
+$env:GENERATION_TIMEOUT = "120s"
+$env:GENERATION_TEMPERATURE = "0"
 $env:QDRANT_URL = "http://127.0.0.1:6333"
 $env:NEO4J_URI = "bolt://127.0.0.1:7687"
 
@@ -693,6 +701,10 @@ Set-Location "C:\путь\к\rag-optimization\retrieval-service"
 $env:NEO4J_PASSWORD = "local-dev-password"
 $env:INGESTION_URL = "http://127.0.0.1:8081"
 $env:INGESTION_TIMEOUT = "50s"
+$env:OLLAMA_URL = "http://127.0.0.1:11434"
+$env:GENERATION_MODEL = "qwen2.5:3b"
+$env:GENERATION_TIMEOUT = "120s"
+$env:GENERATION_TEMPERATURE = "0"
 go run .\cmd\server
 ```
 
@@ -745,6 +757,16 @@ Set-Location "C:\путь\к\rag-optimization"
 ```
 
 Пояснение метрик есть в [benchmark/RESULTS.md](benchmark/RESULTS.md).
+
+### Оценка сгенерированных ответов
+
+После запуска сервисов и моделей из корня репозитория запустите оценку ответов:
+
+```powershell
+py .\benchmark\run_answer_evaluation.py 01_pilot_acme --split test --judge-model qwen2.5:3b
+```
+
+Runner запросит `/v1/answer` для каждой объявленной стратегии, затем оценит ответ отдельным вызовом judge-модели Ollama. Генератор и judge настраиваются отдельно (`GENERATION_MODEL` в retrieval и `JUDGE_MODEL` для runner). В JSONL сохраняются ответ и фактический контекст, версии моделей/prompt, оценки с объяснениями и ошибки; сводка разделяет отвечаемые и неотвечаемые запросы. Автоматические оценки не являются ground truth; определения метрик и тестовая команда описаны в [benchmark/README.md](benchmark/README.md).
 
 ---
 
