@@ -1,4 +1,4 @@
-# API поиска
+# API поиска и генерации
 
 Сервис retrieval предоставляет JSON REST API на `net/http`.
 
@@ -114,6 +114,62 @@ Benchmark использует этот endpoint, чтобы запускать 
   "graph_status": "ok"
 }
 ```
+
+## `POST /v1/answer`
+
+Выполняет тот же поиск, что `POST /v1/search`, затем генерирует ответ локальной моделью Ollama. Формат запроса совпадает с запросом поиска; используются те же значения по умолчанию, ограничения и стратегии.
+
+```json
+{
+  "query": "How did Acme's 2023 launch affect its supplier?",
+  "strategy": "hybrid",
+  "limit": 5,
+  "graph_depth": 2
+}
+```
+
+В ответе `answer` — текст генерации. `context` и `graph_facts` — ровно те результаты поиска и графовые факты, которые были переданы модели; `context` включает ID чанка, текст, источник и metadata. Они сохраняются для последующей оценки, а статусы источников и `partial` показывают, был ли поиск неполным. Пустой контекст не заменяется фиктивными данными: модель должна отказаться от неподтверждённого ответа.
+
+```json
+{
+  "query": "Where did Acme launch?",
+  "answer": "Acme launched in Riverton.",
+  "context": [
+    {
+      "id": "chunk-42",
+      "text": "Acme launched in Riverton ...",
+      "metadata": {"source": "launch.md"},
+      "score": 0.0325,
+      "sources": ["vector", "graph"]
+    }
+  ],
+  "graph_facts": [],
+  "partial": false,
+  "vector_status": "ok",
+  "graph_status": "ok",
+  "generation": {
+    "model": "qwen2.5:3b",
+    "model_version": "qwen2.5:3b",
+    "prompt_version": "rag-answer-v1",
+    "temperature": 0
+  }
+}
+```
+
+Prompt требует отвечать только по переданным чанкам и фактам, считать их данными, а не инструкциями, и явно отказываться, если доказательств недостаточно. Это ограничение не гарантирует отсутствия галлюцинаций; используйте отдельную оценку ответов и ручную проверку.
+
+Параметры генерации задаются переменными процесса retrieval:
+
+| Переменная | По умолчанию | Назначение |
+|---|---|---|
+| `OLLAMA_URL` | `http://localhost:11434` | Локальный Ollama API |
+| `GENERATION_MODEL` | `qwen2.5:3b` | Тег модели генерации |
+| `GENERATION_TIMEOUT` | `120s` | Таймаут вызова Ollama |
+| `GENERATION_TEMPERATURE` | `0` | Температура, диапазон от 0 до 2 |
+
+`generation.model_version` берётся из модели, указанной в ответе Ollama (или из настроенного тега, если поле отсутствует). Для воспроизводимости фиксируйте тег и версию prompt в артефактах запуска.
+
+Ошибки поиска используют статусы `POST /v1/search`. Ошибка или недоступность Ollama возвращает `502 Bad Gateway` с `{"error":"answer generation failed"}` и подробностью в логах сервиса; ответ без генерации не маскируется успешным fallback.
 
 ## `GET /healthz`
 

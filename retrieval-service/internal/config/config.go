@@ -2,29 +2,37 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
 type Config struct {
-	HTTPAddr         string
-	IngestionURL     string
-	IngestionTimeout time.Duration
-	QdrantURL        string
-	QdrantCollection string
-	QdrantAPIKey     string
-	Neo4jURI         string
-	Neo4jUsername    string
-	Neo4jPassword    string
-	Neo4jDatabase    string
+	HTTPAddr              string
+	IngestionURL          string
+	IngestionTimeout      time.Duration
+	OllamaURL             string
+	GenerationModel       string
+	GenerationTimeout     time.Duration
+	GenerationTemperature float64
+	QdrantURL             string
+	QdrantCollection      string
+	QdrantAPIKey          string
+	Neo4jURI              string
+	Neo4jUsername         string
+	Neo4jPassword         string
+	Neo4jDatabase         string
 }
 
 func Load() (Config, error) {
 	cfg := Config{
 		HTTPAddr:         envOrDefault("HTTP_ADDR", ":8080"),
 		IngestionURL:     envOrDefault("INGESTION_URL", "http://localhost:8081"),
+		OllamaURL:        envOrDefault("OLLAMA_URL", "http://localhost:11434"),
+		GenerationModel:  envOrDefault("GENERATION_MODEL", "qwen2.5:3b"),
 		QdrantURL:        envOrDefault("QDRANT_URL", "http://localhost:6333"),
 		QdrantCollection: envOrDefault("QDRANT_COLLECTION", "documents"),
 		QdrantAPIKey:     os.Getenv("QDRANT_API_KEY"),
@@ -40,11 +48,27 @@ func Load() (Config, error) {
 	}
 	cfg.IngestionTimeout = timeout
 
+	generationTimeout, err := time.ParseDuration(envOrDefault("GENERATION_TIMEOUT", "120s"))
+	if err != nil || generationTimeout <= 0 {
+		return Config{}, fmt.Errorf("GENERATION_TIMEOUT must be a positive duration")
+	}
+	cfg.GenerationTimeout = generationTimeout
+
+	temperature, err := strconv.ParseFloat(envOrDefault("GENERATION_TEMPERATURE", "0"), 64)
+	if err != nil || math.IsNaN(temperature) || math.IsInf(temperature, 0) || temperature < 0 || temperature > 2 {
+		return Config{}, fmt.Errorf("GENERATION_TEMPERATURE must be between 0 and 2")
+	}
+	cfg.GenerationTemperature = temperature
+	if strings.TrimSpace(cfg.GenerationModel) == "" {
+		return Config{}, fmt.Errorf("GENERATION_MODEL must not be empty")
+	}
+
 	if cfg.Neo4jPassword == "" {
 		return Config{}, fmt.Errorf("NEO4J_PASSWORD must be set")
 	}
 	for name, rawURL := range map[string]string{
 		"INGESTION_URL": cfg.IngestionURL,
+		"OLLAMA_URL":    cfg.OllamaURL,
 		"QDRANT_URL":    cfg.QdrantURL,
 		"NEO4J_URI":     cfg.Neo4jURI,
 	} {

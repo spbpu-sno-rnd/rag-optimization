@@ -49,3 +49,21 @@ type SearchResponse struct {
 	VectorStatus string         `json:"vector_status"`
 	GraphStatus  string         `json:"graph_status"`
 }
+
+type GenerationMetadata struct {
+	Model         string  `json:"model"`
+	ModelVersion  string  `json:"model_version"`
+	PromptVersion string  `json:"prompt_version"`
+	Temperature   float64 `json:"temperature"`
+}
+
+type AnswerResponse struct {
+	Query        string             `json:"query"`
+	Answer       string             `json:"answer"`
+	Context      []SearchResult     `json:"context"`
+	GraphFacts   []GraphFact        `json:"graph_facts"`
+	Partial      bool               `json:"partial"`
+	VectorStatus string             `json:"vector_status"`
+	GraphStatus  string             `json:"graph_status"`
+	Generation   GenerationMetadata `json:"generation"`
+}

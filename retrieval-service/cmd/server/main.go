@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"retrieval-service/internal/client/ingestion"
+	"retrieval-service/internal/client/ollama"
 	"retrieval-service/internal/config"
 	deliveryhttp "retrieval-service/internal/delivery/http"
 	"retrieval-service/internal/repository/graph"
@@ -88,7 +89,20 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure search use case: %w", err)
 	}
-	handler, err := deliveryhttp.NewHandler(searchUseCase)
+	generationClient, err := ollama.NewClient(
+		cfg.OllamaURL,
+		cfg.GenerationModel,
+		cfg.GenerationTemperature,
+		&http.Client{Timeout: cfg.GenerationTimeout},
+	)
+	if err != nil {
+		return fmt.Errorf("configure Ollama generation client: %w", err)
+	}
+	answerUseCase, err := usecase.NewAnswerUseCase(searchUseCase, generationClient)
+	if err != nil {
+		return fmt.Errorf("configure answer use case: %w", err)
+	}
+	handler, err := deliveryhttp.NewHandler(searchUseCase, answerUseCase)
 	if err != nil {
 		return fmt.Errorf("configure HTTP handler: %w", err)
 	}
@@ -98,7 +112,7 @@ func run(logger *slog.Logger) error {
 		Handler:           deliveryhttp.NewRouter(handler),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      60 * time.Second,
+		WriteTimeout:      cfg.GenerationTimeout + 10*time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}

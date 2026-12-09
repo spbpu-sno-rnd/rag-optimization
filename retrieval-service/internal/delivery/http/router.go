@@ -9,5 +9,6 @@ func NewRouter(handler *Handler) http.Handler {
 	mux.HandleFunc("GET /healthz", Health)
 	mux.HandleFunc("GET /v1/capabilities", Capabilities)
 	mux.HandleFunc("POST /v1/search", handler.Search)
+	mux.HandleFunc("POST /v1/answer", handler.Answer)
 	return mux
 }
