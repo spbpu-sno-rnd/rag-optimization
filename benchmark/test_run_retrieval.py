@@ -1,17 +1,25 @@
 import io
 import json
 import tempfile
+import urllib.error
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from benchmark import run_retrieval
-from benchmark.run_retrieval import percentile95, score_response, summarize
+from benchmark.run_retrieval import (
+    LEGACY_STRATEGIES,
+    STRATEGIES,
+    get_supported_strategies,
+    percentile95,
+    score_response,
+    summarize,
+)
 
 
 class RetrievalScoringTests(unittest.TestCase):
-    def test_medical_test_split_runs_all_cases_through_all_strategies(self):
+    def test_legacy_strategies_run_all_medical_test_cases(self):
         with tempfile.TemporaryDirectory() as output_directory:
             response = {
                 "results": [],
@@ -33,6 +41,10 @@ class RetrievalScoringTests(unittest.TestCase):
                     ],
                 ),
                 patch("benchmark.run_retrieval.post_search", return_value=response) as post_search,
+                patch(
+                    "benchmark.run_retrieval.get_supported_strategies",
+                    return_value=LEGACY_STRATEGIES,
+                ),
                 redirect_stdout(io.StringIO()),
             ):
                 result = run_retrieval.main()
@@ -42,6 +54,93 @@ class RetrievalScoringTests(unittest.TestCase):
             summary_path = next(Path(output_directory).glob("*.summary.json"))
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             self.assertEqual(summary["query_count"], 5)
+            self.assertEqual(summary["strategies"], list(LEGACY_STRATEGIES))
+
+    def test_graph_global_runs_only_when_advertised_and_omits_graph_depth(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            response = {
+                "results": [],
+                "graph_facts": [],
+                "partial": False,
+                "vector_status": "ok",
+                "graph_status": "ok",
+            }
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "run_retrieval.py",
+                        "01_pilot_acme",
+                        "--split",
+                        "test",
+                        "--output-dir",
+                        output_directory,
+                    ],
+                ),
+                patch(
+                    "benchmark.run_retrieval.post_search",
+                    return_value=response,
+                ) as post_search,
+                patch(
+                    "benchmark.run_retrieval.get_supported_strategies",
+                    return_value=STRATEGIES,
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                result = run_retrieval.main()
+
+            self.assertEqual(result, 0)
+            self.assertEqual(post_search.call_count, 84)
+            global_payloads = [
+                call.args[1]
+                for call in post_search.call_args_list
+                if call.args[1]["strategy"] == "graph_global"
+            ]
+            self.assertEqual(len(global_payloads), 21)
+            self.assertTrue(all("graph_depth" not in payload for payload in global_payloads))
+            summary_path = next(Path(output_directory).glob("*.summary.json"))
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["query_count"], 21)
+            self.assertEqual(summary["strategies"], list(STRATEGIES))
+            self.assertNotIn("strategy_source", summary)
+            self.assertEqual(
+                summary["metrics"]["graph_global"]["by_category"]["global"]["runs"],
+                1,
+            )
+
+    def test_legacy_api_without_capabilities_disables_graph_global(self):
+        error = urllib.error.HTTPError(
+            "http://retrieval/v1/capabilities",
+            404,
+            "not found",
+            {},
+            io.BytesIO(b'{"error":"not found"}'),
+        )
+        with (
+            patch("benchmark.run_retrieval.urllib.request.urlopen", side_effect=error),
+            redirect_stdout(io.StringIO()),
+        ):
+            strategies = get_supported_strategies("http://retrieval", 1.0)
+
+        self.assertEqual(strategies, LEGACY_STRATEGIES)
+
+    def test_capabilities_choose_only_advertised_benchmark_strategies(self):
+        response = io.BytesIO(json.dumps({
+            "strategies": ["vector", "graph_local", "hybrid"],
+        }).encode("utf-8"))
+        with patch("benchmark.run_retrieval.urllib.request.urlopen", return_value=response):
+            strategies = get_supported_strategies("http://retrieval", 1.0)
+
+        self.assertEqual(strategies, LEGACY_STRATEGIES)
+
+    def test_capabilities_enable_graph_global_when_advertised(self):
+        response = io.BytesIO(json.dumps({
+            "strategies": ["vector", "graph_local", "graph_global", "hybrid"],
+        }).encode("utf-8"))
+        with patch("benchmark.run_retrieval.urllib.request.urlopen", return_value=response):
+            strategies = get_supported_strategies("http://retrieval", 1.0)
+
+        self.assertEqual(strategies, STRATEGIES)
 
     def test_scores_evidence_and_fact_coverage_after_source_mapping(self):
         case = {
@@ -101,6 +200,36 @@ class RetrievalScoringTests(unittest.TestCase):
 
         self.assertIsNone(got["fact_recall"])
         self.assertEqual(got["evidence_recall_at_k"], 1.0)
+
+    def test_graph_global_scores_evidence_and_fact_coverage(self):
+        case = {
+            "answerable": True,
+            "gold_evidence": ["source-a.md", "source-b.md"],
+            "required_facts": [{
+                "source_entity": "Acme",
+                "relation_type": "partnered_with",
+                "target_entity": "Northstar",
+                "evidence_source": "source-a.md",
+            }],
+        }
+        response = {
+            "results": [
+                {"id": "chunk-a", "metadata": {"source": "source-a.md"}},
+                {"id": "chunk-b", "metadata": {"source": "source-b.md"}},
+            ],
+            "graph_facts": [{
+                "source_entity": "Acme",
+                "relation_type": "partnered_with",
+                "target_entity": "Northstar",
+                "community_id": "community-1",
+                "source_chunk_ids": ["chunk-a"],
+            }],
+        }
+
+        got = score_response(case, response, {}, "graph_global")
+
+        self.assertEqual(got["evidence_recall_at_k"], 1.0)
+        self.assertEqual(got["fact_recall"], 1.0)
 
     def test_graph_results_map_document_id_when_metadata_is_absent(self):
         case = {

@@ -22,12 +22,55 @@ class DatasetValidationTests(unittest.TestCase):
             "multi_hop": 9,
             "distractor": 10,
             "unanswerable": 8,
+            "global": 1,
         })
 
         self.assertEqual(
             find_test_category_shortfalls(counts),
             {"multi_hop": 1, "unanswerable": 2},
         )
+
+    def test_answerable_global_case_requires_evidence_from_multiple_documents(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            dataset = Path(temporary_directory) / "dataset"
+            dataset.mkdir()
+            case = {
+                "id": "G01",
+                "split": "test",
+                "query": "What themes connect the organizations across the corpus?",
+                "category": "global",
+                "answerable": True,
+                "expected_answer": "The organizations are connected through supply relationships.",
+                "expected_entities": [],
+                "gold_evidence": ["source-a.md", "source-b.md"],
+                "required_facts": [{
+                    "source_entity": "Acme",
+                    "relation_type": "partnered_with",
+                    "target_entity": "Northstar",
+                    "evidence_source": "source-a.md",
+                }],
+            }
+            queries_path = dataset / "queries.jsonl"
+
+            queries_path.write_text(json.dumps(case) + "\n", encoding="utf-8")
+            count, categories, _ = validate_queries(
+                dataset,
+                {"source-a.md", "source-b.md"},
+                {"Acme", "Northstar"},
+                {},
+            )
+            self.assertEqual(count, 1)
+            self.assertEqual(categories, Counter({"global": 1}))
+
+            case["gold_evidence"] = ["source-a.md"]
+            queries_path.write_text(json.dumps(case) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(DatasetError, "at least two gold_evidence files"):
+                validate_queries(
+                    dataset,
+                    {"source-a.md", "source-b.md"},
+                    {"Acme", "Northstar"},
+                    {},
+                )
 
     def test_duplicate_query_across_splits_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -78,7 +121,7 @@ class DatasetValidationTests(unittest.TestCase):
             (corpus / "source.md").write_text("Synthetic source.\n", encoding="utf-8")
             (corpus / "aliases.json").write_text("{}\n", encoding="utf-8")
 
-            categories = ["single_hop", "multi_hop", "distractor", "unanswerable"]
+            categories = ["single_hop", "multi_hop", "distractor", "unanswerable", "global"]
             queries = [
                 {
                     "id": f"MED_{index}",

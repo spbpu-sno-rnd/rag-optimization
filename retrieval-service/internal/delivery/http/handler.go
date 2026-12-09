@@ -103,6 +103,17 @@ func Health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func Capabilities(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string][]usecase.Strategy{
+		"strategies": {
+			usecase.StrategyVector,
+			usecase.StrategyGraph,
+			usecase.StrategyGlobal,
+			usecase.StrategyHybrid,
+		},
+	})
+}
+
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, errorResponse{Error: message})
 }

@@ -2,6 +2,18 @@
 
 Сервис retrieval предоставляет JSON REST API на `net/http`.
 
+## `GET /v1/capabilities`
+
+Возвращает стратегии, поддерживаемые запущенной версией API:
+
+```json
+{
+  "strategies": ["vector", "graph_local", "graph_global", "hybrid"]
+}
+```
+
+Benchmark использует этот endpoint, чтобы запускать `graph_global` только при явной поддержке стратегии. Старые версии API, которые ещё не предоставляют endpoint, совместимы с прежними тремя стратегиями.
+
 ## `POST /v1/search`
 
 Пример запроса:

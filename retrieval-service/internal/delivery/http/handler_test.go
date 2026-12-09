@@ -166,3 +166,40 @@ func TestHealthHandler(t *testing.T) {
 		t.Fatalf("health response = %d %s", response.Code, response.Body)
 	}
 }
+
+func TestCapabilitiesHandlerAdvertisesSearchStrategies(t *testing.T) {
+	handler, err := NewHandler(searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
+		return domain.SearchResponse{}, nil
+	}))
+	if err != nil {
+		t.Fatalf("NewHandler() error = %v", err)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, "/v1/capabilities", nil)
+	response := httptest.NewRecorder()
+	NewRouter(handler).ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var body struct {
+		Strategies []usecase.Strategy `json:"strategies"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := []usecase.Strategy{
+		usecase.StrategyVector,
+		usecase.StrategyGraph,
+		usecase.StrategyGlobal,
+		usecase.StrategyHybrid,
+	}
+	if len(body.Strategies) != len(want) {
+		t.Fatalf("strategies = %v, want %v", body.Strategies, want)
+	}
+	for index := range want {
+		if body.Strategies[index] != want[index] {
+			t.Fatalf("strategies = %v, want %v", body.Strategies, want)
+		}
+	}
+}

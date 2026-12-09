@@ -55,7 +55,7 @@ go vet ./...
 Для изменений бенчмарка:
 
 ```powershell
-.\ingestion-service\.venv\Scripts\python.exe -m unittest benchmark.test_run_retrieval
+.\ingestion-service\.venv\Scripts\python.exe -m unittest benchmark.test_validate_dataset benchmark.test_run_retrieval
 .\ingestion-service\.venv\Scripts\python.exe .\benchmark\validate_dataset.py
 ```
 

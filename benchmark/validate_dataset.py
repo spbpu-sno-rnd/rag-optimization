@@ -10,7 +10,8 @@ ROOT = Path(__file__).resolve().parent
 DATASETS = ROOT / "datasets"
 PREPARED_ROOT = ROOT.parent / "ingestion-service" / "out" / "benchmark"
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".markdown"}
-CATEGORIES = {"single_hop", "multi_hop", "distractor", "unanswerable"}
+CORE_CATEGORIES = {"single_hop", "multi_hop", "distractor", "unanswerable"}
+CATEGORIES = CORE_CATEGORIES | {"global"}
 SPLITS = {"dev", "test"}
 FACT_FIELDS = {"source_entity", "relation_type", "target_entity", "evidence_source"}
 QUERY_FIELDS = {
@@ -25,6 +26,7 @@ QUERY_FIELDS = {
     "required_facts",
 }
 MIN_TEST_CASES_PER_CATEGORY = 10
+MIN_GLOBAL_TEST_CASES = 1
 
 
 class DatasetError(ValueError):
@@ -168,6 +170,12 @@ def validate_queries(
                     fail(dataset, line_number, "answerable case must have expected_answer")
                 if not evidence:
                     fail(dataset, line_number, "answerable case must have gold_evidence")
+                if category == "global" and len(evidence) < 2:
+                    fail(
+                        dataset,
+                        line_number,
+                        "answerable global case must reference at least two gold_evidence files",
+                    )
             elif case["expected_answer"] is not None or evidence or facts:
                 fail(dataset, line_number, "unanswerable case must have null answer and no gold evidence/facts")
 
@@ -278,10 +286,15 @@ def audit_dataset(dataset: Path) -> bool:
 
 
 def find_test_category_shortfalls(test_counts: Counter) -> dict[str, int]:
+    minimums = {
+        category: MIN_TEST_CASES_PER_CATEGORY
+        for category in CORE_CATEGORIES
+    }
+    minimums["global"] = MIN_GLOBAL_TEST_CASES
     return {
-        category: MIN_TEST_CASES_PER_CATEGORY - test_counts[category]
-        for category in sorted(CATEGORIES)
-        if test_counts[category] < MIN_TEST_CASES_PER_CATEGORY
+        category: minimums[category] - test_counts[category]
+        for category in sorted(minimums)
+        if test_counts[category] < minimums[category]
     }
 
 
