@@ -63,12 +63,8 @@ def result_source(result: dict[str, Any], source_map: dict[str, str]) -> str:
     return source
 
 
-def fact_matches(expected: dict[str, str], actual: dict[str, Any]) -> bool:
-    return (
-        expected["source_entity"].casefold() == str(actual.get("source_entity", "")).casefold()
-        and expected["relation_type"].casefold() == str(actual.get("relation_type", "")).casefold()
-        and expected["target_entity"].casefold() == str(actual.get("target_entity", "")).casefold()
-    )
+def metric_name(name: str, k: int) -> str:
+    return f"{name}_at_{k}"
 
 
 def score_response(
@@ -76,6 +72,7 @@ def score_response(
     response: dict[str, Any],
     source_map: dict[str, str],
     strategy: str,
+    k: int,
 ) -> dict[str, Any]:
     results = response.get("results")
     graph_facts = response.get("graph_facts")
@@ -83,54 +80,92 @@ def score_response(
         raise ValueError("search response must contain results and graph_facts arrays")
 
     gold_sources = {normalize_source(source) for source in case["gold_evidence"]}
-    retrieved_sources = [
-        normalize_source(result_source(result, source_map))
-        for result in results
-        if result_source(result, source_map)
+    result_sources = [result_source(result, source_map) for result in results]
+    normalized_result_sources = [
+        normalize_source(source) if source else None for source in result_sources
     ]
-    relevant_results = sum(source in gold_sources for source in retrieved_sources)
-    evidence_precision = None
-    evidence_recall = None
-    if case["answerable"]:
-        evidence_precision = relevant_results / len(results) if results else 0.0
-        evidence_recall = (
-            len(gold_sources.intersection(retrieved_sources)) / len(gold_sources)
-            if gold_sources
-            else 0.0
+    retrieved_documents = list(dict.fromkeys(
+        source for source in normalized_result_sources if source is not None
+    ))
+    applicable_evidence = bool(case["answerable"] and gold_sources)
+    if applicable_evidence:
+        chunk_precision = (
+            sum(source in gold_sources for source in normalized_result_sources if source is not None)
+            / k
         )
+        top_documents = retrieved_documents[:k]
+        document_precision = sum(source in gold_sources for source in top_documents) / k
+        document_recall = len(gold_sources.intersection(top_documents)) / len(gold_sources)
+        document_hit = float(any(source in gold_sources for source in top_documents))
+        first_relevant_rank = next(
+            (rank for rank, source in enumerate(top_documents, start=1) if source in gold_sources),
+            None,
+        )
+        document_mrr = 1 / first_relevant_rank if first_relevant_rank is not None else 0.0
+    else:
+        chunk_precision = None
+        document_precision = None
+        document_recall = None
+        document_hit = None
+        document_mrr = None
 
+    fact_precision = None
     fact_recall = None
     required_facts = case["required_facts"]
     if strategy != "vector" and required_facts:
         result_sources_by_id = {
-            result.get("id"): normalize_source(result_source(result, source_map))
-            for result in results
-            if result.get("id") and result_source(result, source_map)
+            result.get("id"): normalize_source(source)
+            for result, source in zip(results[:k], result_sources)
+            if result.get("id") and source
         }
-        found_facts = 0
-        for expected in required_facts:
-            evidence_source = normalize_source(expected["evidence_source"])
-            found = any(
-                fact_matches(expected, actual)
-                and any(
-                    result_sources_by_id.get(chunk_id) == evidence_source
-                    for chunk_id in actual.get("source_chunk_ids", [])
-                )
-                for actual in graph_facts
+        expected_facts = {
+            (
+                expected["source_entity"].casefold(),
+                expected["relation_type"].casefold(),
+                expected["target_entity"].casefold(),
+                normalize_source(expected["evidence_source"]),
             )
-            found_facts += bool(found)
-        fact_recall = found_facts / len(required_facts)
+            for expected in required_facts
+        }
+        retrieved_facts = set()
+        for actual in graph_facts:
+            triple = (
+                str(actual.get("source_entity", "")).casefold(),
+                str(actual.get("relation_type", "")).casefold(),
+                str(actual.get("target_entity", "")).casefold(),
+            )
+            source_chunk_ids = actual.get("source_chunk_ids", [])
+            fact_sources = {
+                result_sources_by_id[chunk_id]
+                for chunk_id in source_chunk_ids
+                if chunk_id in result_sources_by_id
+            }
+            if not fact_sources:
+                fact_sources = {None}
+            retrieved_facts.update((*triple, source) for source in fact_sources)
+        fact_precision = (
+            len(expected_facts.intersection(retrieved_facts)) / len(retrieved_facts)
+            if retrieved_facts
+            else None
+        )
+        fact_recall = len(expected_facts.intersection(retrieved_facts)) / len(expected_facts)
 
-    return {
+    scores = {
+        "metric_k": k,
         "retrieved_sources": [result_source(result, source_map) for result in results],
         "result_count": len(results),
-        "evidence_precision_at_k": evidence_precision,
-        "evidence_recall_at_k": evidence_recall,
-        "fact_recall": fact_recall,
         "partial": bool(response.get("partial", False)),
         "vector_status": response.get("vector_status"),
         "graph_status": response.get("graph_status"),
     }
+    scores[metric_name("chunk_precision", k)] = chunk_precision
+    scores[metric_name("document_precision", k)] = document_precision
+    scores[metric_name("document_recall", k)] = document_recall
+    scores[metric_name("document_hit", k)] = document_hit
+    scores[metric_name("document_mrr", k)] = document_mrr
+    scores[metric_name("graph_fact_precision", k)] = fact_precision
+    scores[metric_name("graph_fact_recall", k)] = fact_recall
+    return scores
 
 
 def post_search(base_url: str, payload: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -205,6 +240,7 @@ def percentile95(values: list[float]) -> float | None:
 def summarize(
     records: list[dict[str, Any]],
     strategies: tuple[str, ...] = STRATEGIES,
+    k: int = 10,
 ) -> dict[str, Any]:
     summary = {}
     for strategy in strategies:
@@ -214,29 +250,44 @@ def summarize(
         ]
         successful = [record for record in strategy_records if "error" not in record]
         category_names = sorted({record["category"] for record in strategy_records})
-        summary[strategy] = summarize_records(strategy_records, successful)
+        summary[strategy] = summarize_records(strategy_records, successful, k)
         summary[strategy]["by_category"] = {
             category: summarize_records(
                 [record for record in strategy_records if record["category"] == category],
                 [record for record in successful if record["category"] == category],
+                k,
             )
             for category in category_names
         }
     return summary
 
 
-def summarize_records(records: list[dict[str, Any]], successful: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize_records(
+    records: list[dict[str, Any]],
+    successful: list[dict[str, Any]],
+    k: int,
+) -> dict[str, Any]:
     latencies = [record["latency_ms"] for record in successful]
-    return {
+    summary = {
         "runs": len(successful),
         "errors": len(records) - len(successful),
         "partial_runs": sum(record["partial"] for record in successful),
         "median_latency_ms": statistics.median(latencies) if latencies else None,
         "p95_latency_ms": percentile95(latencies),
-        "mean_evidence_precision_at_k": mean_metric(successful, "evidence_precision_at_k"),
-        "mean_evidence_recall_at_k": mean_metric(successful, "evidence_recall_at_k"),
-        "mean_fact_recall": mean_metric(successful, "fact_recall"),
+        "metric_k": k,
     }
+    for metric in (
+        "chunk_precision",
+        "document_precision",
+        "document_recall",
+        "document_hit",
+        "document_mrr",
+        "graph_fact_precision",
+        "graph_fact_recall",
+    ):
+        name = metric_name(metric, k)
+        summary[f"mean_{name}"] = mean_metric(successful, name)
+    return summary
 
 
 def mean_metric(records: list[dict[str, Any]], field: str) -> float | None:
@@ -298,10 +349,11 @@ def main() -> int:
                     "category": case["category"],
                     "strategy": strategy,
                     "iteration": iteration,
+                    "metric_k": args.limit,
                 }
                 try:
                     response = post_search(args.url, payload, args.timeout)
-                    record.update(score_response(case, response, source_map, strategy))
+                    record.update(score_response(case, response, source_map, strategy, args.limit))
                 except RuntimeError as error:
                     record["error"] = str(error)
                 record["latency_ms"] = round((time.perf_counter() - started) * 1000, 3)
@@ -331,7 +383,7 @@ def main() -> int:
         "limit": args.limit,
         "graph_depth": args.graph_depth,
         "repeat": args.repeat,
-        "metrics": summarize(records, strategies),
+        "metrics": summarize(records, strategies, args.limit),
     }
     results_path.write_text(
         "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
