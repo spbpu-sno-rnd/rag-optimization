@@ -15,8 +15,20 @@ import (
 
 type searcherFunc func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error)
 
+type answererFunc func(context.Context, usecase.SearchRequest) (domain.AnswerResponse, error)
+
 func (f searcherFunc) Search(ctx context.Context, request usecase.SearchRequest) (domain.SearchResponse, error) {
 	return f(ctx, request)
+}
+
+func (f answererFunc) Answer(ctx context.Context, request usecase.SearchRequest) (domain.AnswerResponse, error) {
+	return f(ctx, request)
+}
+
+func testAnswerer() Answerer {
+	return answererFunc(func(context.Context, usecase.SearchRequest) (domain.AnswerResponse, error) {
+		return domain.AnswerResponse{}, nil
+	})
 }
 
 func TestSearchHandlerUsesDefaultsAndReturnsResults(t *testing.T) {
@@ -37,7 +49,7 @@ func TestSearchHandlerUsesDefaultsAndReturnsResults(t *testing.T) {
 			GraphStatus:  "ok",
 		}, nil
 	})
-	handler, err := NewHandler(searcher)
+	handler, err := NewHandler(searcher, testAnswerer())
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -74,7 +86,7 @@ func TestSearchHandlerAcceptsGraphGlobalWithoutGraphDepth(t *testing.T) {
 			GraphStatus:  "ok",
 		}, nil
 	})
-	handler, err := NewHandler(searcher)
+	handler, err := NewHandler(searcher, testAnswerer())
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -90,11 +102,102 @@ func TestSearchHandlerAcceptsGraphGlobalWithoutGraphDepth(t *testing.T) {
 	}
 }
 
+func TestAnswerHandlerReturnsAnswerAndExactEvidenceContext(t *testing.T) {
+	searcher := searcherFunc(func(_ context.Context, request usecase.SearchRequest) (domain.SearchResponse, error) {
+		if request.Strategy != usecase.StrategyVector || request.Limit != 2 || request.GraphDepth != 1 {
+			t.Errorf("answer request = %+v", request)
+		}
+		return domain.SearchResponse{
+			Results:      []domain.SearchResult{{ID: "chunk-1", Text: "Acme launched in 2024.", Metadata: map[string]string{"source": "launch.md"}}},
+			GraphFacts:   []domain.GraphFact{},
+			VectorStatus: "ok",
+			GraphStatus:  "skipped",
+		}, nil
+	})
+	answerer := answererFunc(func(_ context.Context, request usecase.SearchRequest) (domain.AnswerResponse, error) {
+		search, err := searcher.Search(context.Background(), request)
+		if err != nil {
+			return domain.AnswerResponse{}, err
+		}
+		return domain.AnswerResponse{
+			Query: request.Query, Answer: "Acme launched in 2024.",
+			Context: search.Results, GraphFacts: search.GraphFacts,
+			VectorStatus: search.VectorStatus, GraphStatus: search.GraphStatus,
+			Generation: domain.GenerationMetadata{
+				Model: "qwen2.5:3b", ModelVersion: "qwen2.5:3b",
+				PromptVersion: "rag-answer-v1", Temperature: 0,
+			},
+		}, nil
+	})
+	handler, err := NewHandler(searcher, answerer)
+	if err != nil {
+		t.Fatalf("NewHandler() error = %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/answer", strings.NewReader(
+		`{"query":"When did Acme launch?","strategy":"vector","limit":2}`,
+	))
+	response := httptest.NewRecorder()
+	NewRouter(handler).ServeHTTP(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	var body domain.AnswerResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if body.Answer != "Acme launched in 2024." || len(body.Context) != 1 ||
+		body.Context[0].ID != "chunk-1" || body.Context[0].Metadata["source"] != "launch.md" ||
+		body.Generation.PromptVersion != "rag-answer-v1" {
+		t.Fatalf("answer response = %#v", body)
+	}
+}
+
+func TestAnswerHandlerMapsGenerationAndSearchErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		searchErr   error
+		answerErr   error
+		wantStatus  int
+		wantMessage string
+	}{
+		{
+			name: "generation error", answerErr: usecase.ErrGenerationFailed,
+			wantStatus: http.StatusBadGateway, wantMessage: "answer generation failed",
+		},
+		{
+			name: "invalid search request", answerErr: usecase.ErrInvalidRequest,
+			wantStatus: http.StatusBadRequest, wantMessage: "invalid search request",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			handler, err := NewHandler(
+				searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
+					return domain.SearchResponse{}, test.searchErr
+				}),
+				answererFunc(func(context.Context, usecase.SearchRequest) (domain.AnswerResponse, error) {
+					return domain.AnswerResponse{}, test.answerErr
+				}),
+			)
+			if err != nil {
+				t.Fatalf("NewHandler() error = %v", err)
+			}
+			request := httptest.NewRequest(http.MethodPost, "/v1/answer", strings.NewReader(`{"query":"question"}`))
+			response := httptest.NewRecorder()
+			handler.Answer(response, request)
+			if response.Code != test.wantStatus || !strings.Contains(response.Body.String(), test.wantMessage) {
+				t.Fatalf("response = %d %s", response.Code, response.Body)
+			}
+		})
+	}
+}
+
 func TestSearchHandlerRejectsInvalidBody(t *testing.T) {
 	handler, err := NewHandler(searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
 		t.Fatal("searcher called for invalid request")
 		return domain.SearchResponse{}, nil
-	}))
+	}), testAnswerer())
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
@@ -140,7 +243,7 @@ func TestSearchHandlerMapsUseCaseErrors(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			handler, err := NewHandler(searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
 				return domain.SearchResponse{}, test.err
-			}))
+			}), testAnswerer())
 			if err != nil {
 				t.Fatalf("NewHandler() error = %v", err)
 			}
@@ -170,7 +273,7 @@ func TestHealthHandler(t *testing.T) {
 func TestCapabilitiesHandlerAdvertisesSearchStrategies(t *testing.T) {
 	handler, err := NewHandler(searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
 		return domain.SearchResponse{}, nil
-	}))
+	}), testAnswerer())
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}

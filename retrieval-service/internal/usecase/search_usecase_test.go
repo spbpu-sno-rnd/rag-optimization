@@ -10,6 +10,34 @@ import (
 	"retrieval-service/internal/domain"
 )
 
+type testAnswerGenerator struct {
+	answer GeneratedAnswer
+	err    error
+	query  string
+	chunks []domain.SearchResult
+	facts  []domain.GraphFact
+	calls  int
+}
+
+type searcherFuncForTest func(context.Context, SearchRequest) (domain.SearchResponse, error)
+
+func (f searcherFuncForTest) Search(ctx context.Context, request SearchRequest) (domain.SearchResponse, error) {
+	return f(ctx, request)
+}
+
+func (g *testAnswerGenerator) Generate(
+	_ context.Context,
+	query string,
+	chunks []domain.SearchResult,
+	facts []domain.GraphFact,
+) (GeneratedAnswer, error) {
+	g.calls++
+	g.query = query
+	g.chunks = chunks
+	g.facts = facts
+	return g.answer, g.err
+}
+
 type testProcessor struct {
 	data QueryData
 	err  error
@@ -84,6 +112,88 @@ func TestSearchVector(t *testing.T) {
 	}
 	if got.Results[0].Score != 0.9 || !reflect.DeepEqual(got.Results[0].Sources, []domain.Source{domain.SourceVector}) {
 		t.Fatalf("Search() result = %#v", got.Results[0])
+	}
+}
+
+func TestAnswerUseCaseReturnsGeneratedAnswerWithExactSearchContext(t *testing.T) {
+	searchResponse := domain.SearchResponse{
+		Results: []domain.SearchResult{{
+			ID: "chunk-1", Text: "Acme partnered with Northstar.", Metadata: map[string]string{"source": "launch.md"},
+		}},
+		GraphFacts: []domain.GraphFact{{
+			SourceEntity: "Acme", RelationType: "partnered_with", TargetEntity: "Northstar",
+			EvidenceChunkIDs: []string{"chunk-1"},
+		}},
+		Partial: true, VectorStatus: "ok", GraphStatus: "error",
+	}
+	searcher := searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
+		return searchResponse, nil
+	})
+	generator := &testAnswerGenerator{
+		answer: GeneratedAnswer{
+			Text: "Acme partnered with Northstar.",
+			Metadata: domain.GenerationMetadata{
+				Model: "qwen2.5:3b", ModelVersion: "qwen2.5:3b",
+				PromptVersion: "rag-answer-v1", Temperature: 0,
+			},
+		},
+	}
+	answerer, err := NewAnswerUseCase(searcher, generator)
+	if err != nil {
+		t.Fatalf("NewAnswerUseCase() error = %v", err)
+	}
+
+	got, err := answerer.Answer(context.Background(), SearchRequest{
+		Query: "  Who partnered with Acme?  ", Strategy: StrategyHybrid, Limit: 5, GraphDepth: 2,
+	})
+	if err != nil {
+		t.Fatalf("Answer() error = %v", err)
+	}
+	if got.Query != "Who partnered with Acme?" || got.Answer != generator.answer.Text ||
+		!reflect.DeepEqual(got.Context, searchResponse.Results) ||
+		!reflect.DeepEqual(got.GraphFacts, searchResponse.GraphFacts) ||
+		got.Partial != searchResponse.Partial || got.VectorStatus != "ok" || got.GraphStatus != "error" {
+		t.Fatalf("Answer() response = %#v", got)
+	}
+	if generator.calls != 1 || generator.query != got.Query ||
+		!reflect.DeepEqual(generator.chunks, searchResponse.Results) ||
+		!reflect.DeepEqual(generator.facts, searchResponse.GraphFacts) {
+		t.Fatalf("generator inputs = %#v", generator)
+	}
+}
+
+func TestAnswerUseCaseDoesNotGenerateWhenSearchFails(t *testing.T) {
+	searchError := errors.New("retrieval unavailable")
+	generator := &testAnswerGenerator{}
+	answerer, err := NewAnswerUseCase(
+		searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
+			return domain.SearchResponse{}, searchError
+		}),
+		generator,
+	)
+	if err != nil {
+		t.Fatalf("NewAnswerUseCase() error = %v", err)
+	}
+	_, err = answerer.Answer(context.Background(), SearchRequest{Query: "question"})
+	if !errors.Is(err, searchError) || generator.calls != 0 {
+		t.Fatalf("Answer() error = %v, generator calls = %d", err, generator.calls)
+	}
+}
+
+func TestAnswerUseCaseMarksGenerationFailure(t *testing.T) {
+	generationError := errors.New("Ollama unavailable")
+	answerer, err := NewAnswerUseCase(
+		searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
+			return domain.SearchResponse{Results: []domain.SearchResult{}}, nil
+		}),
+		&testAnswerGenerator{err: generationError},
+	)
+	if err != nil {
+		t.Fatalf("NewAnswerUseCase() error = %v", err)
+	}
+	_, err = answerer.Answer(context.Background(), SearchRequest{Query: "question"})
+	if !errors.Is(err, ErrGenerationFailed) || !errors.Is(err, generationError) {
+		t.Fatalf("Answer() error = %v, want marked generation error", err)
 	}
 }
 

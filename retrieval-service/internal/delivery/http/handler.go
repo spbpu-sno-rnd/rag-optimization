@@ -18,8 +18,13 @@ type Searcher interface {
 	Search(ctx context.Context, request usecase.SearchRequest) (domain.SearchResponse, error)
 }
 
+type Answerer interface {
+	Answer(ctx context.Context, request usecase.SearchRequest) (domain.AnswerResponse, error)
+}
+
 type Handler struct {
 	searcher Searcher
+	answerer Answerer
 }
 
 type searchRequest struct {
@@ -33,14 +38,48 @@ type errorResponse struct {
 	Error string `json:"error"`
 }
 
-func NewHandler(searcher Searcher) (*Handler, error) {
-	if searcher == nil {
-		return nil, errors.New("searcher must not be nil")
+func NewHandler(searcher Searcher, answerer Answerer) (*Handler, error) {
+	if searcher == nil || answerer == nil {
+		return nil, errors.New("searcher and answerer must not be nil")
 	}
-	return &Handler{searcher: searcher}, nil
+	return &Handler{searcher: searcher, answerer: answerer}, nil
 }
 
 func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
+	body, ok := decodeSearchRequest(w, r)
+	if !ok {
+		return
+	}
+
+	results, err := h.searcher.Search(r.Context(), body.usecaseRequest())
+	if err != nil {
+		writeSearchError(w, r, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, results)
+}
+
+func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
+	body, ok := decodeSearchRequest(w, r)
+	if !ok {
+		return
+	}
+
+	answer, err := h.answerer.Answer(r.Context(), body.usecaseRequest())
+	if err != nil {
+		if errors.Is(err, usecase.ErrGenerationFailed) {
+			slog.ErrorContext(r.Context(), "answer generation failed", "error", err)
+			writeError(w, http.StatusBadGateway, "answer generation failed")
+			return
+		}
+		writeSearchError(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
+func decodeSearchRequest(w http.ResponseWriter, r *http.Request) (searchRequest, bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
@@ -48,13 +87,12 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 	var body searchRequest
 	if err := decoder.Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON request body")
-		return
+		return searchRequest{}, false
 	}
 	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "request body must contain a single JSON object")
-		return
+		return searchRequest{}, false
 	}
-
 	if body.Strategy == "" {
 		body.Strategy = usecase.StrategyHybrid
 	}
@@ -64,39 +102,40 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 	if body.GraphDepth == 0 {
 		body.GraphDepth = 1
 	}
+	return body, true
+}
 
-	results, err := h.searcher.Search(r.Context(), usecase.SearchRequest{
+func (body searchRequest) usecaseRequest() usecase.SearchRequest {
+	return usecase.SearchRequest{
 		Query:      body.Query,
 		Strategy:   body.Strategy,
 		Limit:      body.Limit,
 		GraphDepth: body.GraphDepth,
-	})
-	if err != nil {
-		if errors.Is(err, usecase.ErrInvalidRequest) {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		if errors.Is(err, domain.ErrGraphCommunityIndexUnavailable) {
-			slog.WarnContext(r.Context(), "graph global index unavailable", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "graph global index is unavailable; rebuild the graph index")
-			return
-		}
-		if errors.Is(err, domain.ErrGraphCommunityEvidenceUnavailable) {
-			slog.WarnContext(r.Context(), "graph global community evidence unavailable", "error", err)
-			writeError(w, http.StatusServiceUnavailable, "graph global community evidence is unavailable; rebuild the graph index")
-			return
-		}
-		if errors.Is(err, usecase.ErrGlobalGraphUnavailable) {
-			slog.WarnContext(r.Context(), "graph global returned no evidence", "error", err)
-			writeError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		slog.ErrorContext(r.Context(), "search request failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "search failed")
+	}
+}
+
+func writeSearchError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, usecase.ErrInvalidRequest) {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-
-	writeJSON(w, http.StatusOK, results)
+	if errors.Is(err, domain.ErrGraphCommunityIndexUnavailable) {
+		slog.WarnContext(r.Context(), "graph global index unavailable", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "graph global index is unavailable; rebuild the graph index")
+		return
+	}
+	if errors.Is(err, domain.ErrGraphCommunityEvidenceUnavailable) {
+		slog.WarnContext(r.Context(), "graph global community evidence unavailable", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "graph global community evidence is unavailable; rebuild the graph index")
+		return
+	}
+	if errors.Is(err, usecase.ErrGlobalGraphUnavailable) {
+		slog.WarnContext(r.Context(), "graph global returned no evidence", "error", err)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	slog.ErrorContext(r.Context(), "search request failed", "error", err)
+	writeError(w, http.StatusInternalServerError, "search failed")
 }
 
 func Health(w http.ResponseWriter, _ *http.Request) {
