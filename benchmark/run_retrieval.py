@@ -14,7 +14,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parent
 DATASETS = ROOT / "datasets"
-STRATEGIES = ("vector", "graph_local", "hybrid")
+LEGACY_STRATEGIES = ("vector", "graph_local", "hybrid")
+STRATEGIES = (*LEGACY_STRATEGIES, "graph_global")
 
 
 def normalize_source(source: str) -> str:
@@ -152,6 +153,48 @@ def post_search(base_url: str, payload: dict[str, Any], timeout: float) -> dict[
     return value
 
 
+def get_supported_strategies(base_url: str, timeout: float) -> tuple[str, ...]:
+    request = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/capabilities",
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            value = json.load(response)
+    except urllib.error.HTTPError as error:
+        detail = error.read(4096).decode("utf-8", errors="replace").strip()
+        error.close()
+        if error.code == 404:
+            print(
+                "Retrieval API does not expose /v1/capabilities; "
+                "graph_global is disabled and legacy strategies will be used."
+            )
+            return LEGACY_STRATEGIES
+        raise RuntimeError(
+            f"could not read retrieval capabilities (HTTP {error.code}): {detail}"
+        ) from error
+    except urllib.error.URLError as error:
+        raise RuntimeError(f"could not reach retrieval service: {error.reason}") from error
+    except json.JSONDecodeError as error:
+        raise RuntimeError("retrieval capabilities must be valid JSON") from error
+
+    advertised = value.get("strategies") if isinstance(value, dict) else None
+    if (
+        not isinstance(advertised, list)
+        or not all(isinstance(item, str) and item for item in advertised)
+        or len(advertised) != len(set(advertised))
+    ):
+        raise RuntimeError(
+            "retrieval capabilities must contain a unique strategies array of strings"
+        )
+    supported = set(advertised)
+    strategies = tuple(strategy for strategy in STRATEGIES if strategy in supported)
+    if not strategies:
+        raise RuntimeError("retrieval API advertises no supported benchmark strategies")
+    return strategies
+
+
 def percentile95(values: list[float]) -> float | None:
     if not values:
         return None
@@ -159,9 +202,12 @@ def percentile95(values: list[float]) -> float | None:
     return ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
 
 
-def summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
+def summarize(
+    records: list[dict[str, Any]],
+    strategies: tuple[str, ...] = STRATEGIES,
+) -> dict[str, Any]:
     summary = {}
-    for strategy in STRATEGIES:
+    for strategy in strategies:
         strategy_records = [
             record for record in records
             if record["strategy"] == strategy
@@ -228,17 +274,23 @@ def main() -> int:
     if not cases:
         parser.error(f"no cases found for split {args.split!r}")
 
+    try:
+        strategies = get_supported_strategies(args.url, args.timeout)
+    except RuntimeError as error:
+        parser.error(str(error))
+
     source_map = load_source_map(args.dataset)
     records = []
     for case in cases:
-        for strategy in STRATEGIES:
+        for strategy in strategies:
             for iteration in range(1, args.repeat + 1):
                 payload = {
                     "query": case["query"],
                     "strategy": strategy,
                     "limit": args.limit,
-                    "graph_depth": args.graph_depth,
                 }
+                if strategy != "graph_global":
+                    payload["graph_depth"] = args.graph_depth
                 started = time.perf_counter()
                 record = {
                     "case_id": case["id"],
@@ -275,11 +327,11 @@ def main() -> int:
         "dataset": args.dataset,
         "split": args.split,
         "query_count": len(cases),
-        "strategies": list(STRATEGIES),
+        "strategies": list(strategies),
         "limit": args.limit,
         "graph_depth": args.graph_depth,
         "repeat": args.repeat,
-        "metrics": summarize(records),
+        "metrics": summarize(records, strategies),
     }
     results_path.write_text(
         "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
