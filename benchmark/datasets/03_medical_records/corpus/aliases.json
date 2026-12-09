@@ -1,40 +1,36 @@
 {
-  "Robert Vance": [
-    "Patient #8821",
-    "Patient chart 8821",
-    "chart 8821",
-    "patient 8821",
-    "Robert Vance",
-    "Patient Vance"
+  "Scenario Hospital": [
+    "Scenario Hospital"
   ],
-  "Dr. Elena Rostova": [
-    "Dr. Rostova",
-    "Elena Rostova",
-    "Cardiologist Rostova"
+  "Cardiology Service": [
+    "Cardiology Service"
   ],
-  "Dr. Marcus Thorne": [
-    "Dr. Thorne",
-    "Marcus Thorne",
-    "Nephrologist Thorne"
+  "Nephrology Service": [
+    "Nephrology Service"
   ],
-  "City General Hospital": [
-    "City General",
-    "Hospital Cardiology Department"
+  "Cardiology Specialist A": [
+    "Cardiology Specialist A"
   ],
-  "Lisinopril": [
-    "Lisinopril 20mg",
-    "ACE inhibitor Lisinopril"
+  "Nephrology Specialist B": [
+    "Nephrology Specialist B"
+  ],
+  "Synthetic Case A": [
+    "Synthetic Case A",
+    "Case A"
   ],
   "Chronic Kidney Disease": [
-    "CKD",
-    "CKD Stage III",
-    "chronic kidney disease"
+    "Chronic Kidney Disease",
+    "CKD"
   ],
-  "Pharma Interactions Guide": [
-    "2024 Clinical Pharmacology Guide",
-    "Pharmacology Guide"
+  "ACE inhibitor": [
+    "ACE inhibitor"
   ],
-  "Department of Nephrology": [
-    "Nephrology department"
+  "Pharmacology Safety Guide": [
+    "Pharmacology Safety Guide",
+    "Safety Guide"
+  ],
+  "Cardiorenal Study 2024": [
+    "Cardiorenal Study 2024",
+    "2024 cardiorenal study"
   ]
 }
