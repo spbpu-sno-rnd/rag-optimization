@@ -1,5 +1,17 @@
 package domain
 
+import "errors"
+
+const (
+	EmbeddingDimension = 384
+	MaxSearchLimit     = 100
+)
+
+var (
+	ErrGraphCommunityIndexUnavailable    = errors.New("graph community vector index is missing or not online")
+	ErrGraphCommunityEvidenceUnavailable = errors.New("graph community index returned no evidence")
+)
+
 type Source string
 
 const (
@@ -21,6 +33,7 @@ type GraphFact struct {
 	RelationType     string   `json:"relation_type"`
 	TargetEntity     string   `json:"target_entity"`
 	Distance         int      `json:"distance"`
+	CommunityID      string   `json:"community_id,omitempty"`
 	EvidenceChunkIDs []string `json:"source_chunk_ids"`
 }
 

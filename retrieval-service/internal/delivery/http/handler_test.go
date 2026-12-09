@@ -62,6 +62,34 @@ func TestSearchHandlerUsesDefaultsAndReturnsResults(t *testing.T) {
 	}
 }
 
+func TestSearchHandlerAcceptsGraphGlobalWithoutGraphDepth(t *testing.T) {
+	searcher := searcherFunc(func(_ context.Context, request usecase.SearchRequest) (domain.SearchResponse, error) {
+		if request.Strategy != usecase.StrategyGlobal || request.GraphDepth != 1 {
+			t.Errorf("global request = %+v", request)
+		}
+		return domain.SearchResponse{
+			Results:      []domain.SearchResult{{ID: "global-chunk", Text: "Global evidence"}},
+			GraphFacts:   []domain.GraphFact{},
+			VectorStatus: "skipped",
+			GraphStatus:  "ok",
+		}, nil
+	})
+	handler, err := NewHandler(searcher)
+	if err != nil {
+		t.Fatalf("NewHandler() error = %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "/v1/search", strings.NewReader(
+		`{"query":"What are the global trends?","strategy":"graph_global"}`,
+	))
+	response := httptest.NewRecorder()
+
+	handler.Search(response, request)
+
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+}
+
 func TestSearchHandlerRejectsInvalidBody(t *testing.T) {
 	handler, err := NewHandler(searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
 		t.Fatal("searcher called for invalid request")
@@ -87,11 +115,24 @@ func TestSearchHandlerRejectsInvalidBody(t *testing.T) {
 
 func TestSearchHandlerMapsUseCaseErrors(t *testing.T) {
 	tests := []struct {
-		name string
-		err  error
-		want int
+		name        string
+		err         error
+		want        int
+		bodyContain string
 	}{
 		{name: "invalid request", err: usecase.ErrInvalidRequest, want: http.StatusBadRequest},
+		{
+			name: "missing community index", err: domain.ErrGraphCommunityIndexUnavailable,
+			want: http.StatusServiceUnavailable, bodyContain: "graph global index is unavailable",
+		},
+		{
+			name: "missing community evidence", err: domain.ErrGraphCommunityEvidenceUnavailable,
+			want: http.StatusServiceUnavailable, bodyContain: "community evidence is unavailable",
+		},
+		{
+			name: "empty global evidence", err: usecase.ErrGlobalGraphUnavailable,
+			want: http.StatusServiceUnavailable, bodyContain: "global graph search returned no evidence",
+		},
 		{name: "internal error", err: errors.New("database unavailable"), want: http.StatusInternalServerError},
 	}
 
@@ -108,6 +149,9 @@ func TestSearchHandlerMapsUseCaseErrors(t *testing.T) {
 			handler.Search(response, request)
 			if response.Code != test.want {
 				t.Fatalf("status = %d, want %d", response.Code, test.want)
+			}
+			if test.bodyContain != "" && !strings.Contains(response.Body.String(), test.bodyContain) {
+				t.Fatalf("body = %q, want it to contain %q", response.Body.String(), test.bodyContain)
 			}
 		})
 	}

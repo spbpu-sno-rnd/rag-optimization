@@ -15,8 +15,24 @@ type testProcessor struct {
 	err  error
 }
 
+type embeddingOnlyTestProcessor struct {
+	data QueryData
+}
+
 func (p testProcessor) Process(context.Context, string) (QueryData, error) {
 	return p.data, p.err
+}
+
+func (p testProcessor) ProcessEmbedding(context.Context, string) (QueryData, error) {
+	return p.data, p.err
+}
+
+func (p embeddingOnlyTestProcessor) Process(context.Context, string) (QueryData, error) {
+	return QueryData{}, errors.New("unexpected entity extraction")
+}
+
+func (p embeddingOnlyTestProcessor) ProcessEmbedding(context.Context, string) (QueryData, error) {
+	return p.data, nil
 }
 
 type testVectorSearcher struct {
@@ -29,8 +45,10 @@ func (s testVectorSearcher) Search(context.Context, []float32, int) ([]domain.Se
 }
 
 type testGraphSearcher struct {
-	results domain.GraphSearchResults
-	err     error
+	results       domain.GraphSearchResults
+	globalResults domain.GraphSearchResults
+	err           error
+	globalErr     error
 }
 
 func testEmbedding() []float32 {
@@ -39,6 +57,10 @@ func testEmbedding() []float32 {
 
 func (s testGraphSearcher) Search(context.Context, []string, int, int) (domain.GraphSearchResults, error) {
 	return s.results, s.err
+}
+
+func (s testGraphSearcher) SearchGlobal(context.Context, []float32, int) (domain.GraphSearchResults, error) {
+	return s.globalResults, s.globalErr
 }
 
 func newTestUseCase(t *testing.T, processor QueryProcessor, vector VectorSearcher, graph GraphSearcher) *SearchUseCase {
@@ -76,6 +98,85 @@ func TestSearchGraphWithoutEntities(t *testing.T) {
 	}
 	if len(got.Results) != 0 || got.GraphStatus != "skipped" {
 		t.Fatalf("Search() response = %#v, want no results and skipped graph", got)
+	}
+}
+
+func TestSearchGraphGlobalWithoutEntitySeeds(t *testing.T) {
+	service := newTestUseCase(
+		t,
+		embeddingOnlyTestProcessor{data: QueryData{Embedding: testEmbedding()}},
+		testVectorSearcher{},
+		testGraphSearcher{globalResults: domain.GraphSearchResults{
+			Chunks: []domain.SearchResult{{ID: "global-evidence", Text: "Global evidence", Score: 0.8}},
+			Facts: []domain.GraphFact{{
+				SourceEntity: "Acme", RelationType: "partner_of", TargetEntity: "Supplier",
+				CommunityID: "community-1", EvidenceChunkIDs: []string{"global-evidence", "unreturned-evidence"},
+			}},
+		}},
+	)
+
+	got, err := service.Search(context.Background(), SearchRequest{
+		Query: "What are the common trends?", Strategy: StrategyGlobal, Limit: 1,
+	})
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if len(got.Results) != 1 || got.Results[0].ID != "global-evidence" ||
+		!reflect.DeepEqual(got.Results[0].Sources, []domain.Source{domain.SourceGraph}) {
+		t.Fatalf("global results = %#v", got.Results)
+	}
+	if len(got.GraphFacts) != 1 || got.GraphFacts[0].CommunityID != "community-1" ||
+		!reflect.DeepEqual(got.GraphFacts[0].EvidenceChunkIDs, []string{"global-evidence"}) {
+		t.Fatalf("global facts = %#v", got.GraphFacts)
+	}
+	if got.VectorStatus != "skipped" || got.GraphStatus != "ok" || got.Partial {
+		t.Fatalf("global source statuses = %#v", got)
+	}
+}
+
+func TestSearchGraphGlobalRequiresValidEmbedding(t *testing.T) {
+	service := newTestUseCase(
+		t,
+		testProcessor{data: QueryData{Embedding: []float32{0.1}}},
+		testVectorSearcher{},
+		testGraphSearcher{},
+	)
+	_, err := service.Search(context.Background(), SearchRequest{
+		Query: "What is the overall trend?", Strategy: StrategyGlobal, Limit: 1,
+	})
+	if !errors.Is(err, ErrInvalidQueryData) {
+		t.Fatalf("Search() error = %v, want ErrInvalidQueryData", err)
+	}
+}
+
+func TestSearchGraphGlobalPropagatesMissingCommunityIndex(t *testing.T) {
+	wantErr := errors.New("community vector index is missing")
+	service := newTestUseCase(
+		t,
+		testProcessor{data: QueryData{Embedding: testEmbedding()}},
+		testVectorSearcher{},
+		testGraphSearcher{globalErr: wantErr},
+	)
+	_, err := service.Search(context.Background(), SearchRequest{
+		Query: "What is the overall trend?", Strategy: StrategyGlobal, Limit: 1,
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Search() error = %v, want explicit index error", err)
+	}
+}
+
+func TestSearchGraphGlobalRejectsEmptyEvidenceResults(t *testing.T) {
+	service := newTestUseCase(
+		t,
+		testProcessor{data: QueryData{Embedding: testEmbedding()}},
+		testVectorSearcher{},
+		testGraphSearcher{},
+	)
+	_, err := service.Search(context.Background(), SearchRequest{
+		Query: "What is the overall trend?", Strategy: StrategyGlobal, Limit: 1,
+	})
+	if !errors.Is(err, ErrGlobalGraphUnavailable) {
+		t.Fatalf("Search() error = %v, want explicit empty-index error", err)
 	}
 }
 

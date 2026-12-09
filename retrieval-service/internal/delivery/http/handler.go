@@ -76,6 +76,21 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		if errors.Is(err, domain.ErrGraphCommunityIndexUnavailable) {
+			slog.WarnContext(r.Context(), "graph global index unavailable", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "graph global index is unavailable; rebuild the graph index")
+			return
+		}
+		if errors.Is(err, domain.ErrGraphCommunityEvidenceUnavailable) {
+			slog.WarnContext(r.Context(), "graph global community evidence unavailable", "error", err)
+			writeError(w, http.StatusServiceUnavailable, "graph global community evidence is unavailable; rebuild the graph index")
+			return
+		}
+		if errors.Is(err, usecase.ErrGlobalGraphUnavailable) {
+			slog.WarnContext(r.Context(), "graph global returned no evidence", "error", err)
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		slog.ErrorContext(r.Context(), "search request failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "search failed")
 		return

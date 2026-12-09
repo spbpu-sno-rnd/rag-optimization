@@ -20,7 +20,8 @@ type Client struct {
 }
 
 type queryRequest struct {
-	Query string `json:"query"`
+	Query           string `json:"query"`
+	IncludeEntities bool   `json:"include_entities"`
 }
 
 type queryResponse struct {
@@ -42,7 +43,15 @@ func NewClient(baseURL string, httpClient *http.Client) (*Client, error) {
 }
 
 func (c *Client) Process(ctx context.Context, query string) (usecase.QueryData, error) {
-	body, err := json.Marshal(queryRequest{Query: query})
+	return c.process(ctx, query, true)
+}
+
+func (c *Client) ProcessEmbedding(ctx context.Context, query string) (usecase.QueryData, error) {
+	return c.process(ctx, query, false)
+}
+
+func (c *Client) process(ctx context.Context, query string, includeEntities bool) (usecase.QueryData, error) {
+	body, err := json.Marshal(queryRequest{Query: query, IncludeEntities: includeEntities})
 	if err != nil {
 		return usecase.QueryData{}, fmt.Errorf("encode query processing request: %w", err)
 	}

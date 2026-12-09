@@ -17,18 +17,20 @@ type Strategy string
 const (
 	StrategyVector Strategy = "vector"
 	StrategyGraph  Strategy = "graph_local"
+	StrategyGlobal Strategy = "graph_global"
 	StrategyHybrid Strategy = "hybrid"
 
-	EmbeddingDimension = 384
-	MaxSearchLimit     = 100
+	EmbeddingDimension = domain.EmbeddingDimension
+	MaxSearchLimit     = domain.MaxSearchLimit
 	defaultRRFConstant = 60
 )
 
 var (
-	ErrInvalidRequest    = errors.New("invalid search request")
-	ErrInvalidDependency = errors.New("search dependency is nil")
-	ErrInvalidResult     = errors.New("invalid search result")
-	ErrInvalidQueryData  = errors.New("query processor returned invalid data")
+	ErrInvalidRequest         = errors.New("invalid search request")
+	ErrInvalidDependency      = errors.New("search dependency is nil")
+	ErrInvalidResult          = errors.New("invalid search result")
+	ErrInvalidQueryData       = errors.New("query processor returned invalid data")
+	ErrGlobalGraphUnavailable = errors.New("global graph search returned no evidence; rebuild the graph index")
 )
 
 type SearchRequest struct {
@@ -45,6 +47,7 @@ type QueryData struct {
 
 type QueryProcessor interface {
 	Process(ctx context.Context, query string) (QueryData, error)
+	ProcessEmbedding(ctx context.Context, query string) (QueryData, error)
 }
 
 type VectorSearcher interface {
@@ -53,6 +56,7 @@ type VectorSearcher interface {
 
 type GraphSearcher interface {
 	Search(ctx context.Context, entities []string, depth, limit int) (domain.GraphSearchResults, error)
+	SearchGlobal(ctx context.Context, embedding []float32, limit int) (domain.GraphSearchResults, error)
 }
 
 type SearchUseCase struct {
@@ -91,6 +95,8 @@ func (u *SearchUseCase) Search(ctx context.Context, request SearchRequest) (doma
 		return u.vectorSearch(ctx, request)
 	case StrategyGraph:
 		return u.graphSearch(ctx, request)
+	case StrategyGlobal:
+		return u.globalGraphSearch(ctx, request)
 	case StrategyHybrid:
 		return u.hybridSearch(ctx, request)
 	default:
@@ -108,13 +114,41 @@ func validateRequest(request SearchRequest) error {
 	if request.Limit > MaxSearchLimit {
 		return fmt.Errorf("%w: limit must not exceed %d", ErrInvalidRequest, MaxSearchLimit)
 	}
-	if request.Strategy != StrategyVector && request.Strategy != StrategyGraph && request.Strategy != StrategyHybrid {
+	if request.Strategy != StrategyVector && request.Strategy != StrategyGraph && request.Strategy != StrategyGlobal && request.Strategy != StrategyHybrid {
 		return fmt.Errorf("%w: unsupported strategy %q", ErrInvalidRequest, request.Strategy)
 	}
-	if request.Strategy != StrategyVector && (request.GraphDepth < 1 || request.GraphDepth > 2) {
+	if request.Strategy != StrategyVector && request.Strategy != StrategyGlobal && (request.GraphDepth < 1 || request.GraphDepth > 2) {
 		return fmt.Errorf("%w: graph depth must be 1 or 2", ErrInvalidRequest)
 	}
 	return nil
+}
+
+func (u *SearchUseCase) globalGraphSearch(ctx context.Context, request SearchRequest) (domain.SearchResponse, error) {
+	queryData, err := u.processor.ProcessEmbedding(ctx, request.Query)
+	if err != nil {
+		return domain.SearchResponse{}, fmt.Errorf("process query embedding: %w", err)
+	}
+	if len(queryData.Embedding) != EmbeddingDimension {
+		return domain.SearchResponse{}, fmt.Errorf("%w: embedding has dimension %d, want %d", ErrInvalidQueryData, len(queryData.Embedding), EmbeddingDimension)
+	}
+	graphResults, err := u.graph.SearchGlobal(ctx, queryData.Embedding, request.Limit)
+	if err != nil {
+		return domain.SearchResponse{}, fmt.Errorf("global graph search: %w", err)
+	}
+	if len(graphResults.Chunks) == 0 {
+		return domain.SearchResponse{}, ErrGlobalGraphUnavailable
+	}
+	graphResults.Chunks, err = setSource(graphResults.Chunks, domain.SourceGraph)
+	if err != nil {
+		return domain.SearchResponse{}, err
+	}
+	graphResults.Facts = filterGraphFactsToResults(graphResults.Facts, graphResults.Chunks)
+	return domain.SearchResponse{
+		Results:      graphResults.Chunks,
+		GraphFacts:   graphResults.Facts,
+		VectorStatus: "skipped",
+		GraphStatus:  "ok",
+	}, nil
 }
 
 func (u *SearchUseCase) vectorSearch(ctx context.Context, request SearchRequest) (domain.SearchResponse, error) {
