@@ -1,8 +1,10 @@
-# Clinical Trial & Research Notes: Cardiorenal Outcomes 2024
+# Synthetic Cardiorenal Study 2024
 
-## Overview
-Recent clinical trials conducted at City General Hospital evaluated the progression of Chronic Kidney Disease (CKD Stage III) in hypertensive patients over 58 years of age.
+This fictional study summary was generated for the benchmark and is not a
+clinical publication or medical guidance.
 
-## Key Findings
-- Patients maintained on unmonitored high-dose ACE inhibitors while showing eGFR levels below 50 experienced a 25% faster decline in renal filtration capacity.
-- Multidisciplinary oversight between Dr. Elena Rostova (Cardiology) and Dr. Marcus Thorne (Nephrology) successfully mitigated adverse drug reactions by adjusting baseline therapies.
+- The hypothetical cohort consists of adults over 60 with CKD Stage 3.
+- In the scenario, unmonitored high-dose ACE inhibitor therapy with eGFR below
+  50 is associated with a 25% faster decline in renal filtration capacity.
+- The scenario reports fewer adverse drug reactions with multidisciplinary
+  specialist oversight and adjusted baseline therapies.

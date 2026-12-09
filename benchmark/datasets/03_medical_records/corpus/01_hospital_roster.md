@@ -1,17 +1,11 @@
-# Hospital Department Directory and Specialist Roster
+# Synthetic Hospital Directory
 
-City General Hospital operates specialized outpatient and inpatient divisions to manage complex multi-system disorders.
+This fictional directory was generated for the benchmark. The facility and
+roles do not refer to real people or institutions.
 
-## Department of Cardiology
-- **Head of Department**: Dr. Elena Rostova, MD.
-- **Specialty**: Interventional cardiology, resistant hypertension, and heart failure management.
-- **Associated Facilities**: Cardiac Intensive Care Unit (CICU), Outpatient Diagnostic Center.
+Scenario Hospital has two services relevant to the synthetic cardiorenal
+examples:
 
-## Department of Nephrology
-- **Head of Department**: Dr. Marcus Thorne, MD.
-- **Specialty**: Glomerular diseases, chronic kidney disease (CKD) staging, and renal replacement therapies.
-- **Collaborations**: Dr. Marcus Thorne frequently consults with Dr. Elena Rostova on cardiorenal syndrome cases originating from the Cardiology department.
-
-## Endocrinology Clinic
-- **Lead Specialist**: Dr. Sarah Jenkins, MD.
-- **Specialty**: Diabetes mellitus, metabolic syndrome, and endocrine hypertension screening.
+- **Cardiology Service** is led by **Cardiology Specialist A**.
+- **Nephrology Service** is led by **Nephrology Specialist B**.
+- The two specialists consult with one another on cardiorenal cases.
