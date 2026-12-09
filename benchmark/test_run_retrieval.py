@@ -55,6 +55,12 @@ class RetrievalScoringTests(unittest.TestCase):
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             self.assertEqual(summary["query_count"], 5)
             self.assertEqual(summary["strategies"], list(LEGACY_STRATEGIES))
+            self.assertEqual(summary["metrics"]["vector"]["metric_k"], 10)
+            self.assertIn("mean_document_precision_at_10", summary["metrics"]["vector"])
+            results_path = next(Path(output_directory).glob("*.jsonl"))
+            first_record = json.loads(results_path.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(first_record["metric_k"], 10)
+            self.assertIn("document_precision_at_10", first_record)
 
     def test_graph_global_runs_only_when_advertised_and_omits_graph_depth(self):
         with tempfile.TemporaryDirectory() as output_directory:
@@ -174,11 +180,16 @@ class RetrievalScoringTests(unittest.TestCase):
             response,
             {"contract.pdf.md": "contract.pdf"},
             "hybrid",
+            2,
         )
 
-        self.assertEqual(got["evidence_precision_at_k"], 0.5)
-        self.assertEqual(got["evidence_recall_at_k"], 1.0)
-        self.assertEqual(got["fact_recall"], 1.0)
+        self.assertEqual(got["chunk_precision_at_2"], 0.5)
+        self.assertEqual(got["document_precision_at_2"], 0.5)
+        self.assertEqual(got["document_recall_at_2"], 1.0)
+        self.assertEqual(got["document_hit_at_2"], 1.0)
+        self.assertEqual(got["document_mrr_at_2"], 1.0)
+        self.assertEqual(got["graph_fact_precision_at_2"], 1.0)
+        self.assertEqual(got["graph_fact_recall_at_2"], 1.0)
 
     def test_vector_does_not_claim_graph_fact_recall(self):
         case = {
@@ -196,10 +207,11 @@ class RetrievalScoringTests(unittest.TestCase):
             "graph_facts": [],
         }
 
-        got = score_response(case, response, {}, "vector")
+        got = score_response(case, response, {}, "vector", 10)
 
-        self.assertIsNone(got["fact_recall"])
-        self.assertEqual(got["evidence_recall_at_k"], 1.0)
+        self.assertIsNone(got["graph_fact_recall_at_10"])
+        self.assertIsNone(got["graph_fact_precision_at_10"])
+        self.assertEqual(got["document_recall_at_10"], 1.0)
 
     def test_graph_global_scores_evidence_and_fact_coverage(self):
         case = {
@@ -226,10 +238,10 @@ class RetrievalScoringTests(unittest.TestCase):
             }],
         }
 
-        got = score_response(case, response, {}, "graph_global")
+        got = score_response(case, response, {}, "graph_global", 2)
 
-        self.assertEqual(got["evidence_recall_at_k"], 1.0)
-        self.assertEqual(got["fact_recall"], 1.0)
+        self.assertEqual(got["document_recall_at_2"], 1.0)
+        self.assertEqual(got["graph_fact_recall_at_2"], 1.0)
 
     def test_graph_results_map_document_id_when_metadata_is_absent(self):
         case = {
@@ -257,10 +269,156 @@ class RetrievalScoringTests(unittest.TestCase):
             response,
             {"contract.pdf": "contract.pdf"},
             "graph_local",
+            10,
         )
 
-        self.assertEqual(got["evidence_recall_at_k"], 1.0)
-        self.assertEqual(got["fact_recall"], 1.0)
+        self.assertEqual(got["document_recall_at_10"], 1.0)
+        self.assertEqual(got["graph_fact_precision_at_10"], 1.0)
+        self.assertEqual(got["graph_fact_recall_at_10"], 1.0)
+
+    def test_document_metrics_deduplicate_chunks_and_use_ranked_unique_documents(self):
+        case = {
+            "answerable": True,
+            "gold_evidence": ["first.md", "third.md"],
+            "required_facts": [],
+        }
+        response = {
+            "results": [
+                {"id": "first-1", "metadata": {"source": "first.md"}},
+                {"id": "first-2", "metadata": {"source": "first.md"}},
+                {"id": "third-1", "metadata": {"source": "third.md"}},
+                {"id": "other-1", "metadata": {"source": "other.md"}},
+            ],
+            "graph_facts": [],
+        }
+
+        got = score_response(case, response, {}, "vector", 3)
+
+        self.assertEqual(got["chunk_precision_at_3"], 1.0)
+        self.assertEqual(got["document_precision_at_3"], 2 / 3)
+        self.assertEqual(got["document_recall_at_3"], 1.0)
+        self.assertEqual(got["document_hit_at_3"], 1.0)
+        self.assertEqual(got["document_mrr_at_3"], 1.0)
+
+    def test_document_ranking_metrics_reflect_order(self):
+        case = {
+            "answerable": True,
+            "gold_evidence": ["gold-a.md", "gold-b.md"],
+            "required_facts": [],
+        }
+        response = {
+            "results": [
+                {"metadata": {"source": "other.md"}},
+                {"metadata": {"source": "gold-b.md"}},
+                {"metadata": {"source": "gold-a.md"}},
+            ],
+            "graph_facts": [],
+        }
+
+        got = score_response(case, response, {}, "vector", 3)
+
+        self.assertEqual(got["document_precision_at_3"], 2 / 3)
+        self.assertEqual(got["document_recall_at_3"], 1.0)
+        self.assertEqual(got["document_hit_at_3"], 1.0)
+        self.assertEqual(got["document_mrr_at_3"], 0.5)
+
+    def test_empty_results_score_zero_but_unanswerable_metrics_are_null(self):
+        response = {"results": [], "graph_facts": []}
+        answerable = {
+            "answerable": True,
+            "gold_evidence": ["source.md"],
+            "required_facts": [{
+                "source_entity": "A",
+                "relation_type": "related_to",
+                "target_entity": "B",
+                "evidence_source": "source.md",
+            }],
+        }
+
+        empty_scores = score_response(answerable, response, {}, "graph_local", 5)
+        self.assertEqual(empty_scores["chunk_precision_at_5"], 0.0)
+        self.assertEqual(empty_scores["document_precision_at_5"], 0.0)
+        self.assertEqual(empty_scores["document_recall_at_5"], 0.0)
+        self.assertEqual(empty_scores["document_hit_at_5"], 0.0)
+        self.assertEqual(empty_scores["document_mrr_at_5"], 0.0)
+        self.assertIsNone(empty_scores["graph_fact_precision_at_5"])
+        self.assertEqual(empty_scores["graph_fact_recall_at_5"], 0.0)
+
+        without_fact_labels = {
+            "answerable": True,
+            "gold_evidence": ["source.md"],
+            "required_facts": [],
+        }
+        unlabeled_scores = score_response(
+            without_fact_labels,
+            response,
+            {},
+            "graph_local",
+            5,
+        )
+        self.assertEqual(unlabeled_scores["document_recall_at_5"], 0.0)
+        self.assertIsNone(unlabeled_scores["graph_fact_precision_at_5"])
+        self.assertIsNone(unlabeled_scores["graph_fact_recall_at_5"])
+
+        unanswerable = {
+            "answerable": False,
+            "gold_evidence": [],
+            "required_facts": [],
+        }
+        unanswerable_scores = score_response(unanswerable, response, {}, "hybrid", 5)
+        for metric in (
+            "chunk_precision_at_5",
+            "document_precision_at_5",
+            "document_recall_at_5",
+            "document_hit_at_5",
+            "document_mrr_at_5",
+            "graph_fact_precision_at_5",
+            "graph_fact_recall_at_5",
+        ):
+            self.assertIsNone(unanswerable_scores[metric])
+
+    def test_fact_metrics_require_matching_direction_and_evidence_source(self):
+        case = {
+            "answerable": True,
+            "gold_evidence": ["expected.md"],
+            "required_facts": [{
+                "source_entity": "A",
+                "relation_type": "related_to",
+                "target_entity": "B",
+                "evidence_source": "expected.md",
+            }],
+        }
+        response = {
+            "results": [
+                {"id": "expected", "metadata": {"source": "expected.md"}},
+                {"id": "wrong", "metadata": {"source": "wrong.md"}},
+            ],
+            "graph_facts": [
+                {
+                    "source_entity": "B",
+                    "relation_type": "related_to",
+                    "target_entity": "A",
+                    "source_chunk_ids": ["expected"],
+                },
+                {
+                    "source_entity": "A",
+                    "relation_type": "related_to",
+                    "target_entity": "B",
+                    "source_chunk_ids": ["wrong"],
+                },
+                {
+                    "source_entity": "A",
+                    "relation_type": "related_to",
+                    "target_entity": "B",
+                    "source_chunk_ids": ["expected"],
+                },
+            ],
+        }
+
+        got = score_response(case, response, {}, "graph_local", 2)
+
+        self.assertEqual(got["graph_fact_precision_at_2"], 1 / 3)
+        self.assertEqual(got["graph_fact_recall_at_2"], 1.0)
 
     def test_percentile95_uses_nearest_rank(self):
         self.assertEqual(percentile95([1, 2, 3, 4, 5]), 5)
@@ -269,7 +427,10 @@ class RetrievalScoringTests(unittest.TestCase):
     def test_summary_excludes_failed_requests_from_latency_metrics(self):
         records = [
             {"strategy": "vector", "category": "single_hop", "latency_ms": 100, "partial": False,
-             "evidence_precision_at_k": 1.0, "evidence_recall_at_k": 1.0, "fact_recall": None},
+             "chunk_precision_at_10": 1.0, "document_precision_at_10": 1.0,
+             "document_recall_at_10": 1.0, "document_hit_at_10": 1.0,
+             "document_mrr_at_10": 1.0, "graph_fact_precision_at_10": None,
+             "graph_fact_recall_at_10": None},
             {"strategy": "vector", "category": "single_hop", "error": "unavailable"},
         ]
 
@@ -278,6 +439,8 @@ class RetrievalScoringTests(unittest.TestCase):
         self.assertEqual(got["vector"]["runs"], 1)
         self.assertEqual(got["vector"]["errors"], 1)
         self.assertEqual(got["vector"]["median_latency_ms"], 100)
+        self.assertEqual(got["vector"]["mean_chunk_precision_at_10"], 1.0)
+        self.assertEqual(got["vector"]["metric_k"], 10)
         self.assertEqual(got["vector"]["by_category"]["single_hop"]["runs"], 1)
 
 
