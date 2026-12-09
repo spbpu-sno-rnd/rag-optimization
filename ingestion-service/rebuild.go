@@ -54,6 +54,10 @@ func rebuild(ctx context.Context, c config, model *modelClient, aliases map[stri
 	if err := validateEvidence(chunks, relations); err != nil {
 		return err
 	}
+	communities, err := buildCommunities(chunks, relations)
+	if err != nil {
+		return fmt.Errorf("build graph communities: %w", err)
+	}
 	if err := writeJSONL(output, chunks); err != nil {
 		return err
 	}
@@ -75,9 +79,9 @@ func rebuild(ctx context.Context, c config, model *modelClient, aliases map[stri
 	if err := qdrant.upload(ctx, chunks); err != nil {
 		return fmt.Errorf("upload Qdrant: %w", err)
 	}
-	if err := graph.upload(ctx, chunks, relations); err != nil {
+	if err := graph.upload(ctx, chunks, relations, communities); err != nil {
 		return fmt.Errorf("upload Neo4j: %w", err)
 	}
-	_, _ = fmt.Fprintf(os.Stdout, "rebuilt %d chunks and %d relations; JSONL: %s\n", len(chunks), len(relations), output)
+	_, _ = fmt.Fprintf(os.Stdout, "rebuilt %d chunks, %d relations, and %d graph communities; JSONL: %s\n", len(chunks), len(relations), len(communities), output)
 	return nil
 }
