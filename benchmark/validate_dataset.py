@@ -6,12 +6,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-if __package__:
-    from .dataset_policy import EXCLUDED_DATASETS
-else:
-    from dataset_policy import EXCLUDED_DATASETS
-
-
 ROOT = Path(__file__).resolve().parent
 DATASETS = ROOT / "datasets"
 PREPARED_ROOT = ROOT.parent / "ingestion-service" / "out" / "benchmark"
@@ -258,9 +252,7 @@ def audit_dataset(dataset: Path) -> bool:
         extension for extension in extensions if extension not in SUPPORTED_EXTENSIONS
     )
     print(f"{dataset.name}: corpus files={len(files)}, formats={dict(sorted(extensions.items()))}")
-    if dataset.name in EXCLUDED_DATASETS:
-        print(f"  excluded from experiment: {EXCLUDED_DATASETS[dataset.name]}")
-    prepared_count = validate_prepared_manifest(dataset, files)
+    prepared_count = validate_prepared_manifest(dataset, files) if unsupported else None
     if prepared_count is not None:
         print(f"  prepared corpus READY ({prepared_count} source mappings)")
     elif unsupported:
@@ -322,8 +314,6 @@ def main() -> int:
     if not failures and not args.dataset:
         test_counts = Counter()
         for dataset in datasets:
-            if dataset.name in EXCLUDED_DATASETS:
-                continue
             with (dataset / "queries.jsonl").open(encoding="utf-8") as queries:
                 for line in queries:
                     case = json.loads(line)

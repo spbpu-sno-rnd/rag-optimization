@@ -1,9 +1,48 @@
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
+from benchmark import run_retrieval
 from benchmark.run_retrieval import percentile95, score_response, summarize
 
 
 class RetrievalScoringTests(unittest.TestCase):
+    def test_medical_test_split_runs_all_cases_through_all_strategies(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            response = {
+                "results": [],
+                "graph_facts": [],
+                "partial": False,
+                "vector_status": "ok",
+                "graph_status": "ok",
+            }
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "run_retrieval.py",
+                        "03_medical_records",
+                        "--split",
+                        "test",
+                        "--output-dir",
+                        output_directory,
+                    ],
+                ),
+                patch("benchmark.run_retrieval.post_search", return_value=response) as post_search,
+                redirect_stdout(io.StringIO()),
+            ):
+                result = run_retrieval.main()
+
+            self.assertEqual(result, 0)
+            self.assertEqual(post_search.call_count, 15)
+            summary_path = next(Path(output_directory).glob("*.summary.json"))
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(summary["query_count"], 5)
+
     def test_scores_evidence_and_fact_coverage_after_source_mapping(self):
         case = {
             "answerable": True,

@@ -1,9 +1,13 @@
+import io
 import json
 import tempfile
 import unittest
 from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
+from benchmark import validate_dataset
 from benchmark.validate_dataset import (
     DatasetError,
     find_test_category_shortfalls,
@@ -65,6 +69,90 @@ class DatasetValidationTests(unittest.TestCase):
                     {"Acme"},
                     {"acme": "Acme"},
                 )
+
+    def test_medical_named_dataset_contributes_to_aggregate_test_coverage(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            corpus = root / "03_medical_records" / "corpus"
+            corpus.mkdir(parents=True)
+            (corpus / "source.md").write_text("Synthetic source.\n", encoding="utf-8")
+            (corpus / "aliases.json").write_text("{}\n", encoding="utf-8")
+
+            categories = ["single_hop", "multi_hop", "distractor", "unanswerable"]
+            queries = [
+                {
+                    "id": f"MED_{index}",
+                    "split": "test",
+                    "query": f"Unique synthetic query {index}?",
+                    "category": category,
+                    "answerable": False,
+                    "expected_answer": None,
+                    "expected_entities": [],
+                    "gold_evidence": [],
+                    "required_facts": [],
+                }
+                for index, category in enumerate(categories)
+            ]
+            (corpus.parent / "queries.jsonl").write_text(
+                "".join(json.dumps(query) + "\n" for query in queries),
+                encoding="utf-8",
+            )
+
+            stdout = io.StringIO()
+            with (
+                patch.object(validate_dataset, "DATASETS", root),
+                patch.object(validate_dataset, "PREPARED_ROOT", root / "prepared"),
+                patch("sys.argv", ["validate_dataset.py"]),
+                redirect_stdout(stdout),
+                redirect_stderr(io.StringIO()),
+            ):
+                result = validate_dataset.main()
+
+            self.assertEqual(result, 1)
+            self.assertIn("Included test cases by category:", stdout.getvalue())
+            for category in categories:
+                self.assertIn(f"'{category}': 1", stdout.getvalue())
+
+    def test_native_text_dataset_ignores_stale_prepared_corpus(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            dataset = root / "03_medical_records"
+            corpus = dataset / "corpus"
+            corpus.mkdir(parents=True)
+            (corpus / "source.md").write_text("Synthetic source.\n", encoding="utf-8")
+            (corpus / "aliases.json").write_text("{}\n", encoding="utf-8")
+            query = {
+                "id": "MED_N01",
+                "split": "test",
+                "query": "Unanswerable synthetic question?",
+                "category": "unanswerable",
+                "answerable": False,
+                "expected_answer": None,
+                "expected_entities": [],
+                "gold_evidence": [],
+                "required_facts": [],
+            }
+            (dataset / "queries.jsonl").write_text(
+                json.dumps(query) + "\n",
+                encoding="utf-8",
+            )
+
+            prepared = root / "prepared" / dataset.name
+            prepared_corpus = prepared / "corpus"
+            prepared_corpus.mkdir(parents=True)
+            (prepared_corpus / "aliases.json").write_text('{"stale": []}\n', encoding="utf-8")
+            (prepared / "manifest.json").write_text(
+                json.dumps({"dataset": dataset.name, "files": []}),
+                encoding="utf-8",
+            )
+
+            with (
+                patch.object(validate_dataset, "PREPARED_ROOT", root / "prepared"),
+                redirect_stdout(io.StringIO()),
+            ):
+                ingestion_ready = validate_dataset.audit_dataset(dataset)
+
+            self.assertTrue(ingestion_ready)
 
 
 if __name__ == "__main__":
