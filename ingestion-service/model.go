@@ -29,7 +29,11 @@ type extraction struct {
 }
 
 func newModelClient(c config) *modelClient {
-	return &modelClient{config: c, http: &http.Client{Timeout: 75 * time.Second}, slots: make(chan struct{}, c.MaxConcurrent)}
+	timeout := c.ModelTimeout
+	if timeout <= 0 {
+		timeout = 300 * time.Second
+	}
+	return &modelClient{config: c, http: &http.Client{Timeout: timeout}, slots: make(chan struct{}, c.MaxConcurrent)}
 }
 
 func (m *modelClient) post(ctx context.Context, endpoint string, input any, output any) error {
