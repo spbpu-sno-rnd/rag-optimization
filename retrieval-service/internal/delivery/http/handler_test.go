@@ -277,6 +277,13 @@ func TestCapabilitiesHandlerAdvertisesSearchStrategies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewHandler() error = %v", err)
 	}
+	handler.SetCapabilitiesConfig(CapabilitiesConfig{
+		QdrantCollection:        "documents",
+		Neo4jDatabase:           "neo4j",
+		GenerationModel:         "qwen2.5:3b",
+		GenerationPromptVersion: "rag-answer-v1",
+		GenerationTemperature:   0,
+	})
 
 	request := httptest.NewRequest(http.MethodGet, "/v1/capabilities", nil)
 	response := httptest.NewRecorder()

@@ -424,6 +424,47 @@ class RetrievalScoringTests(unittest.TestCase):
         self.assertEqual(percentile95([1, 2, 3, 4, 5]), 5)
         self.assertIsNone(percentile95([]))
 
+    def test_warmup_and_strategy_order_are_explicit_and_excluded_from_records(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            response = {"results": [], "graph_facts": []}
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "run_retrieval.py",
+                        "03_medical_records",
+                        "--split",
+                        "test",
+                        "--repeat",
+                        "1",
+                        "--warmup",
+                        "2",
+                        "--strategy-order",
+                        "hybrid,vector,graph_local",
+                        "--output-dir",
+                        output_directory,
+                    ],
+                ),
+                patch("benchmark.run_retrieval.post_search", return_value=response) as post_search,
+                patch(
+                    "benchmark.run_retrieval.get_supported_strategies",
+                    return_value=LEGACY_STRATEGIES,
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                result = run_retrieval.main()
+
+            self.assertEqual(result, 0)
+            self.assertEqual(post_search.call_count, 6 + 15)
+            summary_path = next(Path(output_directory).glob("*.summary.json"))
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                summary["execution_order"]["strategies"],
+                ["hybrid", "vector", "graph_local"],
+            )
+            self.assertEqual(summary["warmup"]["calls_per_strategy"], 2)
+            self.assertEqual(summary["warmup"]["excluded_from_retrieval_metrics"], True)
+
     def test_summary_excludes_failed_requests_from_latency_metrics(self):
         records = [
             {"strategy": "vector", "category": "single_hop", "latency_ms": 100, "partial": False,

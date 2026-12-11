@@ -1,9 +1,14 @@
 """Run labeled retrieval cases against a live retrieval-service API."""
 
 import argparse
+import hashlib
 import json
 import math
+import os
+import platform
+import shutil
 import statistics
+import subprocess
 import sys
 import time
 import urllib.error
@@ -46,6 +51,106 @@ def load_source_map(dataset: str) -> dict[str, str]:
         document_id = PurePosixPath(prepared_file).with_suffix("").as_posix()
         source_map[normalize_source(document_id)] = source_file
     return source_map
+
+
+def dataset_fingerprint(dataset: str) -> str:
+    dataset_root = (DATASETS / dataset).resolve()
+    digest = hashlib.sha256()
+    for path in sorted(path for path in dataset_root.rglob("*") if path.is_file()):
+        relative = path.relative_to(dataset_root).as_posix().replace("\\", "/")
+        digest.update(relative.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def git_commit() -> dict[str, Any]:
+    def run_git(*args: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", *args],
+                cwd=ROOT.parent,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return result.stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+    dirty = run_git("status", "--porcelain")
+    return {
+        "head": run_git("rev-parse", "HEAD"),
+        "branch": run_git("rev-parse", "--abbrev-ref", "HEAD"),
+        "dirty": None if dirty is None else bool(dirty),
+    }
+
+
+def document_and_chunk_counts(dataset: str) -> dict[str, int | None]:
+    dataset_root = DATASETS / dataset
+    documents = sum(
+        1 for path in (dataset_root / "corpus").rglob("*")
+        if path.is_file() and path.name != "aliases.json"
+    )
+    chunk_paths = [
+        ROOT.parent / "ingestion-service" / "out" / "benchmark" / dataset / "chunks.jsonl",
+        ROOT.parent / "ingestion-service" / "out" / f"{dataset}-chunks.jsonl",
+        ROOT.parent / "ingestion-service" / "out" / "benchmark-medical-chunks.jsonl",
+    ]
+    chunk_count = None
+    for chunk_path in chunk_paths:
+        if chunk_path.is_file():
+            with chunk_path.open(encoding="utf-8") as stream:
+                chunk_count = sum(1 for line in stream if line.strip())
+            break
+    return {"documents": documents, "chunks": chunk_count}
+
+
+def get_optional_json(url: str, timeout: float) -> dict[str, Any] | None:
+    request = urllib.request.Request(
+        url,
+        headers={"Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            value = json.load(response)
+        return value if isinstance(value, dict) else None
+    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError, TimeoutError):
+        return None
+
+
+def environment_metadata() -> dict[str, Any]:
+    return {
+        "platform": platform.platform(),
+        "system": platform.system(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "python": platform.python_version(),
+        "cpu_count": os.cpu_count(),
+        "docker_available": shutil.which("docker") is not None,
+    }
+
+
+def tool_versions() -> dict[str, str | None]:
+    versions: dict[str, str | None] = {}
+    for name in ("docker", "go", "ollama"):
+        executable = shutil.which(name)
+        if executable is None:
+            continue
+        try:
+            result = subprocess.run(
+                [name, "--version"],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            versions[name] = (result.stdout or result.stderr).strip()
+        except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            versions[name] = None
+    return versions
 
 
 def result_source(result: dict[str, Any], source_map: dict[str, str]) -> str:
@@ -269,6 +374,7 @@ def summarize_records(
 ) -> dict[str, Any]:
     latencies = [record["latency_ms"] for record in successful]
     summary = {
+        "observations": len(records),
         "runs": len(successful),
         "errors": len(records) - len(successful),
         "partial_runs": sum(record["partial"] for record in successful),
@@ -303,12 +409,26 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--graph-depth", type=int, choices=(1, 2), default=2)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--warmup", type=int, default=0, help="number of warm-up calls per strategy")
+    parser.add_argument(
+        "--strategy-order",
+        default=None,
+        help="comma-separated strategy order, e.g. vector,graph_local,hybrid",
+    )
+    parser.add_argument(
+        "--indexing-duration-ms",
+        type=float,
+        default=None,
+        help="measured full index rebuild duration; omit if not measured",
+    )
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
 
-    if args.limit < 1 or args.repeat < 1 or args.timeout <= 0:
-        parser.error("--limit, --repeat, and --timeout must be positive")
+    if args.limit < 1 or args.repeat < 1 or args.warmup < 0 or args.timeout <= 0:
+        parser.error("--limit, --repeat, and --timeout must be positive; --warmup must not be negative")
+    if args.indexing_duration_ms is not None and args.indexing_duration_ms < 0:
+        parser.error("--indexing-duration-ms must not be negative")
     dataset = (DATASETS / args.dataset).resolve()
     if dataset.parent != DATASETS.resolve() or not dataset.is_dir():
         parser.error(f"unknown dataset {args.dataset!r}")
@@ -330,11 +450,52 @@ def main() -> int:
     except RuntimeError as error:
         parser.error(str(error))
 
+    if args.strategy_order:
+        requested = tuple(item.strip() for item in args.strategy_order.split(",") if item.strip())
+        if len(requested) != len(set(requested)):
+            parser.error("--strategy-order must not contain duplicates")
+        unknown = set(requested) - set(strategies)
+        if unknown:
+            parser.error(
+                f"--strategy-order contains unsupported strategies: {sorted(unknown)}"
+            )
+        missing = set(strategies) - set(requested)
+        if missing:
+            parser.error(
+                f"--strategy-order must include every advertised strategy: {sorted(missing)}"
+            )
+        strategies = requested
+
     source_map = load_source_map(args.dataset)
     records = []
+    call_sequence = 0
+
+    if args.warmup:
+        warmup_case = cases[0]
+        for strategy in strategies:
+            for warmup_iteration in range(1, args.warmup + 1):
+                payload = {
+                    "query": warmup_case["query"],
+                    "strategy": strategy,
+                    "limit": args.limit,
+                }
+                if strategy != "graph_global":
+                    payload["graph_depth"] = args.graph_depth
+                call_sequence += 1
+                try:
+                    post_search(args.url, payload, args.timeout)
+                    warmup_error = ""
+                except RuntimeError as error:
+                    warmup_error = str(error)
+                print(
+                    f"WARMUP {strategy} run={warmup_iteration} "
+                    f"sequence={call_sequence} error={warmup_error}"
+                )
+
     for case in cases:
         for strategy in strategies:
             for iteration in range(1, args.repeat + 1):
+                call_sequence += 1
                 payload = {
                     "query": case["query"],
                     "strategy": strategy,
@@ -350,6 +511,11 @@ def main() -> int:
                     "strategy": strategy,
                     "iteration": iteration,
                     "metric_k": args.limit,
+                    "call_sequence": call_sequence,
+                    "warmup_calls": args.warmup,
+                    "partial": None,
+                    "vector_status": None,
+                    "graph_status": None,
                 }
                 try:
                     response = post_search(args.url, payload, args.timeout)
@@ -364,7 +530,8 @@ def main() -> int:
                     f"error={record.get('error', '')}"
                 )
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    created_at = datetime.now(timezone.utc)
+    timestamp = created_at.strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = args.output_dir or (
         ROOT.parent / "ingestion-service" / "out" / "benchmark-results"
     )
@@ -375,14 +542,74 @@ def main() -> int:
     if results_path.exists() or summary_path.exists():
         raise FileExistsError(f"benchmark output already exists for timestamp {timestamp}")
 
+    counts = document_and_chunk_counts(args.dataset)
+    capabilities = get_optional_json(args.url.rstrip("/") + "/v1/capabilities", args.timeout)
+    ollama_url = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+    ollama_version = get_optional_json(ollama_url.rstrip("/") + "/api/version", args.timeout)
+    ollama_tags = get_optional_json(ollama_url.rstrip("/") + "/api/tags", args.timeout)
+    models: dict[str, Any] = {
+        "embedding": {
+            "name": "intfloat/multilingual-e5-small",
+            "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+            "dimension": 384,
+        },
+        "generation": {
+            "configured_model": os.environ.get("GENERATION_MODEL"),
+            "ollama_version": ollama_version,
+        },
+    }
+    if isinstance(ollama_tags, dict):
+        models["ollama_models"] = ollama_tags.get("models")
+
     summary = {
+        "schema_version": 2,
+        "created_at": created_at.isoformat(),
         "dataset": args.dataset,
+        "dataset_fingerprint": dataset_fingerprint(args.dataset),
         "split": args.split,
         "query_count": len(cases),
         "strategies": list(strategies),
         "limit": args.limit,
         "graph_depth": args.graph_depth,
         "repeat": args.repeat,
+        "warmup": {
+            "calls_per_strategy": args.warmup,
+            "warmup_query_case_id": cases[0]["id"],
+            "excluded_from_retrieval_metrics": True,
+        },
+        "execution_order": {
+            "strategies": list(strategies),
+            "cases": "dataset order",
+            "sequence": "warmup first, then case-major/strategy-major/repeat",
+        },
+        "search_parameters": {
+            "limit": args.limit,
+            "graph_depth": args.graph_depth,
+            "repeat": args.repeat,
+            "timeout_seconds": args.timeout,
+        },
+        "commit": git_commit(),
+        "document_count": counts["documents"],
+        "chunk_count": counts["chunks"],
+        "models": models,
+        "service_versions": {
+            "retrieval": capabilities.get("service") if capabilities else None,
+            "retrieval_config": capabilities.get("config") if capabilities else None,
+            "tool_versions": tool_versions(),
+        },
+        "environment": environment_metadata(),
+        "indexing": {
+            "duration_ms": args.indexing_duration_ms,
+            "measured": args.indexing_duration_ms is not None,
+            "cost_is_reported_separately": True,
+            "retrieval_cost_is_reported_separately": True,
+        },
+        "resource_measurement": {
+            "method": "CLI-supplied wall-clock indexing duration; retrieval latency is measured locally per HTTP call",
+            "cpu_memory_usage": None,
+            "gpu_usage": None,
+            "platform_limits": "CPU, memory, GPU and background process usage are not claimed unless measured",
+        },
         "metrics": summarize(records, strategies, args.limit),
     }
     results_path.write_text(

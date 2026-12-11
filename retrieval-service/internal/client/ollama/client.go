@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	promptVersion       = "rag-answer-v1"
+	PromptVersion       = "rag-answer-v1"
 	maxResponseBodySize = 4 << 20
 )
 
@@ -138,7 +138,7 @@ func (c *Client) Generate(
 		Metadata: domain.GenerationMetadata{
 			Model:         c.model,
 			ModelVersion:  resolvedModel,
-			PromptVersion: promptVersion,
+			PromptVersion: PromptVersion,
 			Temperature:   c.temperature,
 		},
 	}, nil
