@@ -66,7 +66,7 @@ func TestGenerateSendsContextAndReturnsModelMetadata(t *testing.T) {
 		t.Fatalf("Generate() error = %v", err)
 	}
 	if got.Text != "Acme launched in 2024." || got.Metadata.Model != "qwen2.5:3b" ||
-		got.Metadata.ModelVersion != "qwen2.5:3b" || got.Metadata.PromptVersion != promptVersion {
+		got.Metadata.ModelVersion != "qwen2.5:3b" || got.Metadata.PromptVersion != PromptVersion {
 		t.Fatalf("Generate() = %#v", got)
 	}
 }

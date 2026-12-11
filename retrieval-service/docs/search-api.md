@@ -8,7 +8,21 @@
 
 ```json
 {
-  "strategies": ["vector", "graph_local", "graph_global", "hybrid"]
+  "strategies": ["vector", "graph_local", "graph_global", "hybrid"],
+  "service": {
+    "name": "retrieval-service",
+    "version": "dev",
+    "vcs_revision": "...",
+    "vcs_modified": false,
+    "go_version": "go1..."
+  },
+  "config": {
+    "qdrant_collection": "documents",
+    "neo4j_database": "neo4j",
+    "generation_model": "qwen2.5:3b",
+    "generation_prompt_version": "rag-answer-v1",
+    "generation_temperature": 0
+  }
 }
 ```
 

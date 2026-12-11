@@ -106,6 +106,14 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("configure HTTP handler: %w", err)
 	}
+	handler.SetCapabilitiesConfig(deliveryhttp.CapabilitiesConfig{
+		IngestionURL:            cfg.IngestionURL,
+		QdrantCollection:        cfg.QdrantCollection,
+		Neo4jDatabase:           cfg.Neo4jDatabase,
+		GenerationModel:         cfg.GenerationModel,
+		GenerationPromptVersion: ollama.PromptVersion,
+		GenerationTemperature:   cfg.GenerationTemperature,
+	})
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
