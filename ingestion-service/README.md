@@ -185,6 +185,7 @@ go test -tags integration ./...
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Модель извлечения сущностей и связей |
 | `CHUNK_MAX_TOKENS` | `384` | Максимальное число токенов чанка с учётом `passage: ` и специальных токенов; допустимо 16–512 |
 | `MAX_MODEL_REQUESTS` | `2` | Максимальное число одновременных HTTP-запросов к моделям; допустимо 1–32 |
+| `MODEL_REQUEST_TIMEOUT_SECONDS` | `300` | Таймаут каждого HTTP-запроса к E5 и Ollama в секундах; допустимо 1–3600 |
 | `ALIASES_FILE` | `corpus/aliases.json` | Словарь основных названий сущностей и их вариантов |
 | `QDRANT_URL` | `http://127.0.0.1:6333` | Адрес REST API Qdrant |
 | `QDRANT_COLLECTION` | `documents` | Имя пересоздаваемой коллекции |

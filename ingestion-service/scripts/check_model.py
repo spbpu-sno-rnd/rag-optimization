@@ -17,7 +17,7 @@ def post(path, payload):
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=90) as response:
+    with urllib.request.urlopen(request, timeout=int(os.getenv("MODEL_REQUEST_TIMEOUT_SECONDS", "300"))) as response:
         return json.load(response)
 
 

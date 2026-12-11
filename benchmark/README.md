@@ -170,6 +170,29 @@ py -m unittest benchmark.test_validate_dataset benchmark.test_run_retrieval
 
 Текущая выборка удовлетворяет минимальному порогу покрытия категорий, но остаётся небольшой и не даёт сама по себе оснований для общих или статистических выводов о стратегиях.
 
+## Итоговый сравнительный отчёт (Issue 6)
+
+После успешных retrieval-прогонов сформируйте сравнительный отчёт парным bootstrap-анализом:
+
+```powershell
+py .\benchmark\generate_report.py `
+    .\ingestion-service\out\benchmark-results\<run>.summary.json `
+    .\ingestion-service\out\benchmark-results\<run>.jsonl `
+    --output .\benchmark\RESULTS.generated.md
+```
+
+Для включения реальной генеративной оценки передайте JSON-сводку answer-run:
+
+```powershell
+py .\benchmark\generate_report.py `
+    .\ingestion-service\out\benchmark-results\<run>.summary.json `
+    .\ingestion-service\out\benchmark-results\<run>.jsonl `
+    --answer-summary .\ingestion-service\out\benchmark-results\<answer-run>.summary.json `
+    --output .\benchmark\RESULTS.generated.md
+```
+
+Отчёт хранит абсолютные значения, paired-разницу к `vector`, 95% bootstrap-CI и число наблюдений. Критерий окупаемости задаётся до просмотра результатов: по умолчанию Graph/Hybrid считаются оправданными только при приросте document recall не менее 5 абсолютных процентных пунктов и росте медианной задержки не более 20%. Значения можно изменить параметрами `--quality-gain` и `--latency-increase-limit`. Этот критерий не превращает малую выборку в статистический вывод.
+
 ## Оценка сгенерированных ответов
 
 `POST /v1/answer` выполняет поиск и генерацию, возвращая финальный ответ вместе с фактически использованными `context`-чанками, `graph_facts`, статусами источников и метаданными генеративной модели. Runner ниже оценивает эти реальные ответы; он не создаёт фиктивные ответы. Сначала должны работать retrieval, Ollama и нужные локальные модели.

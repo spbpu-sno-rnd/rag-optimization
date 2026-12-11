@@ -23,6 +23,7 @@ type config struct {
 	Addr                                              string
 	AliasesFile, RetrievalURL                         string
 	MaxTokens, MaxConcurrent                          int
+	ModelTimeout                                      time.Duration
 }
 
 func env(key, fallback string) string {
@@ -55,6 +56,11 @@ func loadConfig() (config, error) {
 	if c.MaxConcurrent, err = strconv.Atoi(env("MAX_MODEL_REQUESTS", "2")); err != nil || c.MaxConcurrent < 1 || c.MaxConcurrent > 32 {
 		return c, errors.New("MAX_MODEL_REQUESTS must be 1..32")
 	}
+	timeoutSeconds, err := strconv.Atoi(env("MODEL_REQUEST_TIMEOUT_SECONDS", "300"))
+	if err != nil || timeoutSeconds < 1 || timeoutSeconds > 3600 {
+		return c, errors.New("MODEL_REQUEST_TIMEOUT_SECONDS must be 1..3600")
+	}
+	c.ModelTimeout = time.Duration(timeoutSeconds) * time.Second
 	if c.Neo4jPassword == "" {
 		return c, errors.New("NEO4J_PASSWORD must be set")
 	}
