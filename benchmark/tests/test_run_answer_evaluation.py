@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from benchmark import run_answer_evaluation
+from benchmark.src import run_answer_evaluation
 
 
 ANSWERABLE_CASE = {
@@ -70,7 +70,8 @@ class AnswerEvaluationTests(unittest.TestCase):
 
     @patch("benchmark.run_answer_evaluation.judge_answer", return_value=UNANSWERABLE_SCORES)
     def test_unanswerable_case_scores_abstention_without_answer_quality_scores(self, judge):
-        result = dict(ANSWER_RESULT, answer="I cannot answer from the supplied context.")
+        result = dict(
+            ANSWER_RESULT, answer="I cannot answer from the supplied context.")
         got = run_answer_evaluation.evaluate_answer(
             UNANSWERABLE_CASE, result, "http://ollama", "judge-model", 5
         )
@@ -96,12 +97,14 @@ class AnswerEvaluationTests(unittest.TestCase):
                 self.assertTrue(got["empty_answer"])
                 self.assertEqual(got["correctness"], want_correctness)
                 self.assertEqual(got["refusal_correctness"], want_refusal)
-                self.assertEqual(got["answerability_decision_accuracy"], want_decision)
+                self.assertEqual(
+                    got["answerability_decision_accuracy"], want_decision)
                 self.assertFalse(judge.called)
 
     @patch(
         "benchmark.run_answer_evaluation.post_json",
-        side_effect=RuntimeError("could not reach Ollama judge: connection refused"),
+        side_effect=RuntimeError(
+            "could not reach Ollama judge: connection refused"),
     )
     def test_judge_unavailability_is_reported_as_evaluation_error(self, _post_json):
         with self.assertRaisesRegex(
@@ -148,8 +151,10 @@ class AnswerEvaluationTests(unittest.TestCase):
         self.assertEqual(payload["model"], "qwen2.5:3b")
         self.assertEqual(payload["options"]["temperature"], 0)
         judge_input = json.loads(payload["messages"][1]["content"])
-        self.assertEqual(judge_input["expected_answer"], ANSWERABLE_CASE["expected_answer"])
-        self.assertEqual(judge_input["gold_evidence"], ANSWERABLE_CASE["gold_evidence"])
+        self.assertEqual(judge_input["expected_answer"],
+                         ANSWERABLE_CASE["expected_answer"])
+        self.assertEqual(judge_input["gold_evidence"],
+                         ANSWERABLE_CASE["gold_evidence"])
         self.assertEqual(judge_input["context"], ANSWER_RESULT["context"])
         self.assertEqual(got["_model_version"], "qwen2.5:3b")
 
@@ -224,14 +229,17 @@ class AnswerEvaluationTests(unittest.TestCase):
 
             self.assertEqual(result, 1)
             result_path = next(output_dir.glob("*.jsonl"))
-            record = json.loads(result_path.read_text(encoding="utf-8").splitlines()[0])
+            record = json.loads(result_path.read_text(
+                encoding="utf-8").splitlines()[0])
             self.assertEqual(record["evaluation_error"], "judge unavailable")
             self.assertNotIn("evaluation", record)
             summary_path = next(output_dir.glob("*.summary.json"))
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
-            self.assertEqual(summary["metrics"]["vector"]["evaluation_errors"], 1)
+            self.assertEqual(summary["metrics"]["vector"]
+                             ["evaluation_errors"], 1)
             self.assertEqual(summary["metrics"]["vector"]["evaluated"], 0)
-            self.assertEqual(summary["metrics"]["vector"]["answerable_cases"], 1)
+            self.assertEqual(summary["metrics"]
+                             ["vector"]["answerable_cases"], 1)
 
 
 if __name__ == "__main__":

@@ -7,8 +7,8 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from benchmark import run_retrieval
-from benchmark.run_retrieval import (
+from benchmark.src import run_retrieval
+from benchmark.src.run_retrieval import (
     LEGACY_STRATEGIES,
     STRATEGIES,
     get_supported_strategies,
@@ -56,9 +56,11 @@ class RetrievalScoringTests(unittest.TestCase):
             self.assertEqual(summary["query_count"], 5)
             self.assertEqual(summary["strategies"], list(LEGACY_STRATEGIES))
             self.assertEqual(summary["metrics"]["vector"]["metric_k"], 10)
-            self.assertIn("mean_document_precision_at_10", summary["metrics"]["vector"])
+            self.assertIn("mean_document_precision_at_10",
+                          summary["metrics"]["vector"])
             results_path = next(Path(output_directory).glob("*.jsonl"))
-            first_record = json.loads(results_path.read_text(encoding="utf-8").splitlines()[0])
+            first_record = json.loads(results_path.read_text(
+                encoding="utf-8").splitlines()[0])
             self.assertEqual(first_record["metric_k"], 10)
             self.assertIn("document_precision_at_10", first_record)
 
@@ -103,7 +105,8 @@ class RetrievalScoringTests(unittest.TestCase):
                 if call.args[1]["strategy"] == "graph_global"
             ]
             self.assertEqual(len(global_payloads), 21)
-            self.assertTrue(all("graph_depth" not in payload for payload in global_payloads))
+            self.assertTrue(
+                all("graph_depth" not in payload for payload in global_payloads))
             summary_path = next(Path(output_directory).glob("*.summary.json"))
             summary = json.loads(summary_path.read_text(encoding="utf-8"))
             self.assertEqual(summary["query_count"], 21)
@@ -123,7 +126,8 @@ class RetrievalScoringTests(unittest.TestCase):
             io.BytesIO(b'{"error":"not found"}'),
         )
         with (
-            patch("benchmark.run_retrieval.urllib.request.urlopen", side_effect=error),
+            patch("benchmark.run_retrieval.urllib.request.urlopen",
+                  side_effect=error),
             redirect_stdout(io.StringIO()),
         ):
             strategies = get_supported_strategies("http://retrieval", 1.0)
@@ -335,7 +339,8 @@ class RetrievalScoringTests(unittest.TestCase):
             }],
         }
 
-        empty_scores = score_response(answerable, response, {}, "graph_local", 5)
+        empty_scores = score_response(
+            answerable, response, {}, "graph_local", 5)
         self.assertEqual(empty_scores["chunk_precision_at_5"], 0.0)
         self.assertEqual(empty_scores["document_precision_at_5"], 0.0)
         self.assertEqual(empty_scores["document_recall_at_5"], 0.0)
@@ -365,7 +370,8 @@ class RetrievalScoringTests(unittest.TestCase):
             "gold_evidence": [],
             "required_facts": [],
         }
-        unanswerable_scores = score_response(unanswerable, response, {}, "hybrid", 5)
+        unanswerable_scores = score_response(
+            unanswerable, response, {}, "hybrid", 5)
         for metric in (
             "chunk_precision_at_5",
             "document_precision_at_5",
@@ -463,7 +469,8 @@ class RetrievalScoringTests(unittest.TestCase):
                 ["hybrid", "vector", "graph_local"],
             )
             self.assertEqual(summary["warmup"]["calls_per_strategy"], 2)
-            self.assertEqual(summary["warmup"]["excluded_from_retrieval_metrics"], True)
+            self.assertEqual(summary["warmup"]
+                             ["excluded_from_retrieval_metrics"], True)
 
     def test_summary_excludes_failed_requests_from_latency_metrics(self):
         records = [
