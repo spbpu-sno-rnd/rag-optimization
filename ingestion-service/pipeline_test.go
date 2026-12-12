@@ -94,7 +94,7 @@ func TestQueryContextContract(t *testing.T) {
 	}))
 	defer modelServer.Close()
 	m := newModelClient(config{ModelURL: modelServer.URL, OllamaURL: modelServer.URL, OllamaModel: "fake", MaxConcurrent: 2})
-	handler := queryHandler(m, nil)
+	handler := queryHandler(m, nil, nil)
 	for _, input := range []string{`{}`, `{"query":" "}`, `{"query":"x","extra":1}`, `{"query":"x"}{"query":"y"}`} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/query-context", strings.NewReader(input)))
@@ -152,7 +152,7 @@ func TestQueryContextModelFailures(t *testing.T) {
 			defer modelServer.Close()
 			m := newModelClient(config{ModelURL: modelServer.URL, OllamaURL: modelServer.URL, MaxConcurrent: 1})
 			response := httptest.NewRecorder()
-			queryHandler(m, nil).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/query-context", strings.NewReader(`{"query":"Acme?"}`)))
+			queryHandler(m, nil, nil).ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/v1/query-context", strings.NewReader(`{"query":"Acme?"}`)))
 			if response.Code != http.StatusServiceUnavailable {
 				t.Fatalf("HTTP %d", response.Code)
 			}

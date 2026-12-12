@@ -115,6 +115,26 @@ func TestSearchVector(t *testing.T) {
 	}
 }
 
+func TestSearchVectorDoesNotRequireEntityExtraction(t *testing.T) {
+	want := []domain.SearchResult{{ID: "chunk-1", Text: "result", Score: 0.9}}
+	service := newTestUseCase(
+		t,
+		embeddingOnlyTestProcessor{data: QueryData{Embedding: testEmbedding()}},
+		testVectorSearcher{results: want},
+		testGraphSearcher{},
+	)
+
+	got, err := service.Search(context.Background(), SearchRequest{
+		Query: "question", Strategy: StrategyVector, Limit: 3,
+	})
+	if err != nil {
+		t.Fatalf("Search() error = %v, want vector search without entity extraction", err)
+	}
+	if len(got.Results) != 1 || got.Results[0].ID != "chunk-1" {
+		t.Fatalf("Search() results = %#v", got.Results)
+	}
+}
+
 func TestAnswerUseCaseReturnsGeneratedAnswerWithExactSearchContext(t *testing.T) {
 	searchResponse := domain.SearchResponse{
 		Results: []domain.SearchResult{{
