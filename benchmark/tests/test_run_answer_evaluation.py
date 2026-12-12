@@ -1,4 +1,5 @@
 import json
+import http.client
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,7 +54,26 @@ UNANSWERABLE_SCORES = {
 
 
 class AnswerEvaluationTests(unittest.TestCase):
-    @patch("benchmark.run_answer_evaluation.judge_answer", return_value=ANSWERABLE_SCORES)
+    def test_remote_disconnected_is_reported_as_service_error(self):
+        request = patch(
+            "benchmark.src.run_answer_evaluation.urllib.request.urlopen",
+            side_effect=http.client.RemoteDisconnected(
+                "Remote end closed connection"
+            ),
+        )
+        with request:
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "closed the connection without a response",
+            ):
+                run_answer_evaluation.post_json(
+                    "http://retrieval/v1/answer",
+                    {"query": "test"},
+                    5,
+                    "answer API",
+                )
+
+    @patch("benchmark.src.run_answer_evaluation.judge_answer", return_value=ANSWERABLE_SCORES)
     def test_answerable_case_scores_answer_and_refusal_separately(self, judge):
         got = run_answer_evaluation.evaluate_answer(
             ANSWERABLE_CASE, ANSWER_RESULT, "http://ollama", "judge-model", 5
@@ -68,7 +88,7 @@ class AnswerEvaluationTests(unittest.TestCase):
         self.assertEqual(got["judge"]["model"], "judge-model")
         judge.assert_called_once()
 
-    @patch("benchmark.run_answer_evaluation.judge_answer", return_value=UNANSWERABLE_SCORES)
+    @patch("benchmark.src.run_answer_evaluation.judge_answer", return_value=UNANSWERABLE_SCORES)
     def test_unanswerable_case_scores_abstention_without_answer_quality_scores(self, judge):
         result = dict(
             ANSWER_RESULT, answer="I cannot answer from the supplied context.")
@@ -90,7 +110,7 @@ class AnswerEvaluationTests(unittest.TestCase):
         ):
             with self.subTest(answerable=case["answerable"]):
                 result = dict(ANSWER_RESULT, answer="  ")
-                with patch("benchmark.run_answer_evaluation.judge_answer") as judge:
+                with patch("benchmark.src.run_answer_evaluation.judge_answer") as judge:
                     got = run_answer_evaluation.evaluate_answer(
                         case, result, "http://ollama", "judge-model", 5
                     )
@@ -102,7 +122,7 @@ class AnswerEvaluationTests(unittest.TestCase):
                 self.assertFalse(judge.called)
 
     @patch(
-        "benchmark.run_answer_evaluation.post_json",
+        "benchmark.src.run_answer_evaluation.post_json",
         side_effect=RuntimeError(
             "could not reach Ollama judge: connection refused"),
     )
@@ -115,7 +135,7 @@ class AnswerEvaluationTests(unittest.TestCase):
                 ANSWERABLE_CASE, ANSWER_RESULT, "http://ollama", "judge-model", 5
             )
 
-    @patch("benchmark.run_answer_evaluation.post_json")
+    @patch("benchmark.src.run_answer_evaluation.post_json")
     def test_judge_rejects_invalid_scores(self, post_json):
         post_json.return_value = {
             "message": {
@@ -131,7 +151,7 @@ class AnswerEvaluationTests(unittest.TestCase):
                 "http://ollama", "judge-model", ANSWERABLE_CASE, "answer", [], [], 5
             )
 
-    @patch("benchmark.run_answer_evaluation.post_json")
+    @patch("benchmark.src.run_answer_evaluation.post_json")
     def test_judge_receives_reference_and_exact_retrieved_context(self, post_json):
         post_json.return_value = {
             "model": "qwen2.5:3b",
@@ -158,7 +178,7 @@ class AnswerEvaluationTests(unittest.TestCase):
         self.assertEqual(judge_input["context"], ANSWER_RESULT["context"])
         self.assertEqual(got["_model_version"], "qwen2.5:3b")
 
-    @patch("benchmark.run_answer_evaluation.judge_answer", return_value=UNANSWERABLE_SCORES)
+    @patch("benchmark.src.run_answer_evaluation.judge_answer", return_value=UNANSWERABLE_SCORES)
     def test_summary_separates_unanswerable_refusals(self, _judge):
         evaluation = run_answer_evaluation.evaluate_answer(
             UNANSWERABLE_CASE,
@@ -181,9 +201,9 @@ class AnswerEvaluationTests(unittest.TestCase):
         self.assertEqual(got["hybrid"]["unanswerable_refusal_rate"], 1.0)
         self.assertIsNone(got["hybrid"]["mean_correctness"])
 
-    @patch("benchmark.run_answer_evaluation.get_supported_strategies", return_value=("vector",))
+    @patch("benchmark.src.run_answer_evaluation.get_supported_strategies", return_value=("vector",))
     @patch(
-        "benchmark.run_answer_evaluation.post_answer",
+        "benchmark.src.run_answer_evaluation.post_answer",
         return_value={
             "answer": "Acme launched in Riverton.",
             "context": [],
@@ -197,7 +217,7 @@ class AnswerEvaluationTests(unittest.TestCase):
         },
     )
     @patch(
-        "benchmark.run_answer_evaluation.judge_answer",
+        "benchmark.src.run_answer_evaluation.judge_answer",
         side_effect=run_answer_evaluation.EvaluationError("judge unavailable"),
     )
     def test_runner_persists_evaluator_errors_without_scores(
@@ -214,7 +234,7 @@ class AnswerEvaluationTests(unittest.TestCase):
             )
             output_dir = root / "results"
             with (
-                patch("benchmark.run_answer_evaluation.DATASETS", datasets),
+                patch("benchmark.src.run_answer_evaluation.DATASETS", datasets),
                 patch(
                     "sys.argv",
                     [

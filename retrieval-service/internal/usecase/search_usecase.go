@@ -152,9 +152,11 @@ func (u *SearchUseCase) globalGraphSearch(ctx context.Context, request SearchReq
 }
 
 func (u *SearchUseCase) vectorSearch(ctx context.Context, request SearchRequest) (domain.SearchResponse, error) {
-	queryData, err := u.processor.Process(ctx, request.Query)
+	// Vector search needs only the query embedding. Requesting entity extraction here
+	// would add a full LLM round trip per query without changing a single result.
+	queryData, err := u.processor.ProcessEmbedding(ctx, request.Query)
 	if err != nil {
-		return domain.SearchResponse{}, fmt.Errorf("process query: %w", err)
+		return domain.SearchResponse{}, fmt.Errorf("process query embedding: %w", err)
 	}
 	if len(queryData.Embedding) != EmbeddingDimension {
 		return domain.SearchResponse{}, fmt.Errorf("%w: embedding has dimension %d, want %d", ErrInvalidQueryData, len(queryData.Embedding), EmbeddingDimension)

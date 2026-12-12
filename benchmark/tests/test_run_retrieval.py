@@ -40,9 +40,9 @@ class RetrievalScoringTests(unittest.TestCase):
                         output_directory,
                     ],
                 ),
-                patch("benchmark.run_retrieval.post_search", return_value=response) as post_search,
+                patch("benchmark.src.run_retrieval.post_search", return_value=response) as post_search,
                 patch(
-                    "benchmark.run_retrieval.get_supported_strategies",
+                    "benchmark.src.run_retrieval.get_supported_strategies",
                     return_value=LEGACY_STRATEGIES,
                 ),
                 redirect_stdout(io.StringIO()),
@@ -86,11 +86,11 @@ class RetrievalScoringTests(unittest.TestCase):
                     ],
                 ),
                 patch(
-                    "benchmark.run_retrieval.post_search",
+                    "benchmark.src.run_retrieval.post_search",
                     return_value=response,
                 ) as post_search,
                 patch(
-                    "benchmark.run_retrieval.get_supported_strategies",
+                    "benchmark.src.run_retrieval.get_supported_strategies",
                     return_value=STRATEGIES,
                 ),
                 redirect_stdout(io.StringIO()),
@@ -126,7 +126,7 @@ class RetrievalScoringTests(unittest.TestCase):
             io.BytesIO(b'{"error":"not found"}'),
         )
         with (
-            patch("benchmark.run_retrieval.urllib.request.urlopen",
+            patch("benchmark.src.run_retrieval.urllib.request.urlopen",
                   side_effect=error),
             redirect_stdout(io.StringIO()),
         ):
@@ -138,7 +138,7 @@ class RetrievalScoringTests(unittest.TestCase):
         response = io.BytesIO(json.dumps({
             "strategies": ["vector", "graph_local", "hybrid"],
         }).encode("utf-8"))
-        with patch("benchmark.run_retrieval.urllib.request.urlopen", return_value=response):
+        with patch("benchmark.src.run_retrieval.urllib.request.urlopen", return_value=response):
             strategies = get_supported_strategies("http://retrieval", 1.0)
 
         self.assertEqual(strategies, LEGACY_STRATEGIES)
@@ -147,7 +147,7 @@ class RetrievalScoringTests(unittest.TestCase):
         response = io.BytesIO(json.dumps({
             "strategies": ["vector", "graph_local", "graph_global", "hybrid"],
         }).encode("utf-8"))
-        with patch("benchmark.run_retrieval.urllib.request.urlopen", return_value=response):
+        with patch("benchmark.src.run_retrieval.urllib.request.urlopen", return_value=response):
             strategies = get_supported_strategies("http://retrieval", 1.0)
 
         self.assertEqual(strategies, STRATEGIES)
@@ -451,9 +451,9 @@ class RetrievalScoringTests(unittest.TestCase):
                         output_directory,
                     ],
                 ),
-                patch("benchmark.run_retrieval.post_search", return_value=response) as post_search,
+                patch("benchmark.src.run_retrieval.post_search", return_value=response) as post_search,
                 patch(
-                    "benchmark.run_retrieval.get_supported_strategies",
+                    "benchmark.src.run_retrieval.get_supported_strategies",
                     return_value=LEGACY_STRATEGIES,
                 ),
                 redirect_stdout(io.StringIO()),
@@ -471,6 +471,136 @@ class RetrievalScoringTests(unittest.TestCase):
             self.assertEqual(summary["warmup"]["calls_per_strategy"], 2)
             self.assertEqual(summary["warmup"]
                              ["excluded_from_retrieval_metrics"], True)
+
+    def test_strategy_subset_benchmarks_only_requested_strategies(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            response = {"results": [], "graph_facts": []}
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "run_retrieval.py",
+                        "01_pilot_acme",
+                        "--split",
+                        "test",
+                        "--repeat",
+                        "1",
+                        "--warmup",
+                        "1",
+                        "--strategies",
+                        "vector,hybrid",
+                        "--case-limit",
+                        "3",
+                        "--output-dir",
+                        output_directory,
+                    ],
+                ),
+                patch("benchmark.src.run_retrieval.post_search", return_value=response) as post_search,
+                patch(
+                    "benchmark.src.run_retrieval.get_supported_strategies",
+                    return_value=STRATEGIES,
+                ),
+                redirect_stdout(io.StringIO()),
+            ):
+                result = run_retrieval.main()
+
+            self.assertEqual(result, 0)
+            # 2 warm-up calls (one per selected strategy) + 3 cases * 2 strategies.
+            self.assertEqual(post_search.call_count, 2 + 6)
+            summary = json.loads(
+                next(Path(output_directory).glob("*.summary.json")).read_text(
+                    encoding="utf-8")
+            )
+            self.assertEqual(summary["strategies"], ["vector", "hybrid"])
+            self.assertEqual(summary["strategy_selection"]["benchmarked"], ["vector", "hybrid"])
+            self.assertEqual(
+                summary["strategy_selection"]["advertised"], list(STRATEGIES)
+            )
+            self.assertTrue(summary["strategy_selection"]["is_subset"])
+
+    def test_case_limit_and_case_ids_select_a_smoke_subset(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            response = {"results": [], "graph_facts": []}
+            common = [
+                patch("benchmark.src.run_retrieval.post_search", return_value=response),
+                patch(
+                    "benchmark.src.run_retrieval.get_supported_strategies",
+                    return_value=STRATEGIES,
+                ),
+                redirect_stdout(io.StringIO()),
+            ]
+            with patch(
+                "sys.argv",
+                [
+                    "run_retrieval.py",
+                    "01_pilot_acme",
+                    "--split",
+                    "test",
+                    "--repeat",
+                    "1",
+                    "--strategies",
+                    "vector",
+                    "--case-limit",
+                    "2",
+                    "--output-dir",
+                    output_directory,
+                ],
+            ), common[0], common[1], common[2]:
+                self.assertEqual(run_retrieval.main(), 0)
+
+            summary = json.loads(
+                next(Path(output_directory).glob("*.summary.json")).read_text(
+                    encoding="utf-8")
+            )
+            self.assertEqual(len(summary["case_selection"]["selected_case_ids"]), 2)
+            self.assertEqual(summary["case_selection"]["case_limit"], 2)
+            self.assertFalse(summary["case_selection"]["is_full_split"])
+
+    def test_case_ids_reject_cases_outside_the_split(self):
+        with tempfile.TemporaryDirectory() as output_directory:
+            with (
+                patch(
+                    "sys.argv",
+                    [
+                        "run_retrieval.py",
+                        "01_pilot_acme",
+                        "--split",
+                        "test",
+                        "--case-ids",
+                        "S01",
+                        "--output-dir",
+                        output_directory,
+                    ],
+                ),
+                patch(
+                    "benchmark.src.run_retrieval.get_supported_strategies",
+                    return_value=STRATEGIES,
+                ),
+                redirect_stdout(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                run_retrieval.main()
+
+    def test_query_cache_status_comes_from_ingestion_health(self):
+        capabilities = {"config": {"ingestion_url": "http://ingestion.local:8081"}}
+        health = {
+            "status": "ok",
+            "query_cache": {"enabled": True, "entries": 512, "ttl_seconds": 900, "size": 3},
+        }
+        with patch(
+            "benchmark.src.run_retrieval.get_optional_json", return_value=health
+        ) as get_json:
+            got = run_retrieval.ingestion_query_cache_status(capabilities, 5)
+
+        self.assertTrue(got["enabled"])
+        self.assertEqual(got["entries"], 512)
+        self.assertEqual(
+            get_json.call_args[0][0], "http://ingestion.local:8081/healthz"
+        )
+
+    def test_query_cache_status_is_absent_without_reported_ingestion_url(self):
+        self.assertIsNone(run_retrieval.ingestion_query_cache_status({"config": {}}, 5))
+        self.assertIsNone(run_retrieval.ingestion_query_cache_status(None, 5))
 
     def test_summary_excludes_failed_requests_from_latency_metrics(self):
         records = [

@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -24,6 +24,10 @@ type config struct {
 	AliasesFile, RetrievalURL                         string
 	MaxTokens, MaxConcurrent                          int
 	ModelTimeout                                      time.Duration
+	OllamaNumThread, OllamaQueryNumPredict            int
+	OllamaKeepAlive                                   string
+	QueryCacheEntries                                 int
+	QueryCacheTTL                                     time.Duration
 }
 
 func env(key, fallback string) string {
@@ -61,6 +65,24 @@ func loadConfig() (config, error) {
 		return c, errors.New("MODEL_REQUEST_TIMEOUT_SECONDS must be 1..3600")
 	}
 	c.ModelTimeout = time.Duration(timeoutSeconds) * time.Second
+	// Ollama runs on CPU in this setup, where a 3B model decodes at single-digit
+	// tokens per second. Threads and keep-alive dominate query latency; both are
+	// explicit so the measurement environment stays documented.
+	if c.OllamaNumThread, err = strconv.Atoi(env("OLLAMA_NUM_THREAD", strconv.Itoa(runtime.NumCPU()))); err != nil || c.OllamaNumThread < 0 || c.OllamaNumThread > 1024 {
+		return c, errors.New("OLLAMA_NUM_THREAD must be 0..1024 (0 lets Ollama decide)")
+	}
+	if c.OllamaQueryNumPredict, err = strconv.Atoi(env("OLLAMA_QUERY_NUM_PREDICT", "256")); err != nil || c.OllamaQueryNumPredict < 0 || c.OllamaQueryNumPredict > 8192 {
+		return c, errors.New("OLLAMA_QUERY_NUM_PREDICT must be 0..8192 (0 disables the cap)")
+	}
+	c.OllamaKeepAlive = env("OLLAMA_KEEP_ALIVE", "30m")
+	cacheSeconds, err := strconv.Atoi(env("QUERY_CACHE_TTL_SECONDS", "900"))
+	if err != nil || cacheSeconds < 0 || cacheSeconds > 86400 {
+		return c, errors.New("QUERY_CACHE_TTL_SECONDS must be 0..86400")
+	}
+	c.QueryCacheTTL = time.Duration(cacheSeconds) * time.Second
+	if c.QueryCacheEntries, err = strconv.Atoi(env("QUERY_CACHE_ENTRIES", "0")); err != nil || c.QueryCacheEntries < 0 || c.QueryCacheEntries > 100000 {
+		return c, errors.New("QUERY_CACHE_ENTRIES must be 0..100000 (0 disables the cache)")
+	}
 	if c.Neo4jPassword == "" {
 		return c, errors.New("NEO4J_PASSWORD must be set")
 	}
@@ -91,7 +113,7 @@ func main() {
 	if len(os.Args) != 1 && (len(os.Args) != 2 || os.Args[1] != "serve") {
 		log.Fatal("usage: ingestion-service [serve|rebuild --input DIR OUTPUT_JSONL]")
 	}
-	server := &http.Server{Addr: c.Addr, Handler: queryHandler(model, aliases), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
+	server := &http.Server{Addr: c.Addr, Handler: queryHandler(model, aliases, newQueryContextCache(c.QueryCacheEntries, c.QueryCacheTTL)), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 1 << 20}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -104,7 +126,23 @@ func main() {
 	}
 }
 
-func queryHandler(model *modelClient, aliases map[string]string) http.Handler {
+type queryCacheStatus struct {
+	Enabled    bool `json:"enabled"`
+	Entries    int  `json:"entries"`
+	TTLSeconds int  `json:"ttl_seconds"`
+	Size       int  `json:"size"`
+}
+
+func (c *queryContextCache) status() queryCacheStatus {
+	return queryCacheStatus{
+		Enabled:    c.enabled(),
+		Entries:    c.capacity(),
+		TTLSeconds: c.ttlSeconds(),
+		Size:       c.size(),
+	}
+}
+
+func queryHandler(model *modelClient, aliases map[string]string, cache *queryContextCache) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/query-context", func(w http.ResponseWriter, r *http.Request) {
 		defer r.Body.Close()
@@ -135,40 +173,56 @@ func queryHandler(model *modelClient, aliases map[string]string) http.Handler {
 			http.Error(w, "query is too long", http.StatusBadRequest)
 			return
 		}
-		count, err := model.count(r.Context(), "query: "+request.Query)
-		if err != nil {
-			http.Error(w, "tokenizer unavailable: "+err.Error(), http.StatusServiceUnavailable)
-			return
-		}
-		if count > 512 {
-			http.Error(w, "query exceeds 512 model tokens", http.StatusBadRequest)
-			return
-		}
-		embedding, err := model.embed(r.Context(), request.Query, "query")
-		if err != nil {
-			http.Error(w, "embedding unavailable: "+err.Error(), http.StatusServiceUnavailable)
-			return
+		cachedEmbedding, embeddingReady := cache.getEmbedding(request.Query)
+		if !embeddingReady {
+			count, err := model.count(r.Context(), "query: "+request.Query)
+			if err != nil {
+				http.Error(w, "tokenizer unavailable: "+err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			if count > 512 {
+				http.Error(w, "query exceeds 512 model tokens", http.StatusBadRequest)
+				return
+			}
+			embedding, err := model.embed(r.Context(), request.Query, "query")
+			if err != nil {
+				http.Error(w, "embedding unavailable: "+err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+			cachedEmbedding = embedding
+			cache.storeEmbedding(request.Query, embedding)
 		}
 		includeEntities := request.IncludeEntities == nil || *request.IncludeEntities
 		entities := []string{}
 		if includeEntities {
-			extracted, err := model.extract(r.Context(), request.Query, true)
-			if err != nil {
-				http.Error(w, "entity extraction unavailable: "+err.Error(), http.StatusServiceUnavailable)
-				return
+			cachedEntities, entitiesReady := cache.getEntities(request.Query)
+			if !entitiesReady {
+				extracted, err := model.extract(r.Context(), request.Query, true)
+				if err != nil {
+					http.Error(w, "entity extraction unavailable: "+err.Error(), http.StatusServiceUnavailable)
+					return
+				}
+				cachedEntities = canonicalEntities(request.Query, extracted.Entities, aliases)
+				cache.storeEntities(request.Query, cachedEntities)
 			}
-			entities = canonicalEntities(request.Query, extracted.Entities, aliases)
+			entities = cachedEntities
 		}
 		response := struct {
 			Embedding []float32 `json:"embedding"`
 			Entities  []string  `json:"entities"`
-		}{embedding, entities}
+		}{cachedEmbedding, entities}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"status":"ok"}`)
+		_ = json.NewEncoder(w).Encode(struct {
+			Status     string           `json:"status"`
+			QueryCache queryCacheStatus `json:"query_cache"`
+		}{
+			Status:     "ok",
+			QueryCache: cache.status(),
+		})
 	})
 	return mux
 }

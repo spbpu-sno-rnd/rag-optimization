@@ -103,7 +103,21 @@ func (m *modelClient) extract(ctx context.Context, text string, query bool) (ext
 		prompt = "Extract explicitly mentioned named entities from this search query. Return only JSON with entities array and empty relations array. If none, return empty arrays."
 	}
 	format := map[string]any{"type": "object", "properties": map[string]any{"entities": map[string]any{"type": "array", "items": map[string]string{"type": "string"}}, "relations": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"source": map[string]string{"type": "string"}, "relation_type": map[string]string{"type": "string"}, "target": map[string]string{"type": "string"}}, "required": []string{"source", "relation_type", "target"}}}}, "required": []string{"entities", "relations"}}
-	input := map[string]any{"model": m.config.OllamaModel, "stream": false, "format": format, "options": map[string]any{"temperature": 0}, "messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": text}}}
+	options := map[string]any{"temperature": 0}
+	if m.config.OllamaNumThread > 0 {
+		options["num_thread"] = m.config.OllamaNumThread
+	}
+	if query && m.config.OllamaQueryNumPredict > 0 {
+		// Guard against a runaway generation: extracting entities from a short
+		// query is a few dozen tokens, never hundreds.
+		options["num_predict"] = m.config.OllamaQueryNumPredict
+	}
+	input := map[string]any{"model": m.config.OllamaModel, "stream": false, "format": format, "options": options, "messages": []map[string]string{{"role": "system", "content": prompt}, {"role": "user", "content": text}}}
+	if m.config.OllamaKeepAlive != "" {
+		// Without this a CPU-only stack pays the multi-second model reload after
+		// every idle gap between benchmark phases.
+		input["keep_alive"] = m.config.OllamaKeepAlive
+	}
 	var result struct {
 		Message struct {
 			Content string `json:"content"`

@@ -6,7 +6,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / "datasets"
 PREPARED_ROOT = ROOT.parent / "ingestion-service" / "out" / "benchmark"
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".markdown"}
