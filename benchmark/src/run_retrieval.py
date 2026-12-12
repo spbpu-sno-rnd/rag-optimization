@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / "datasets"
 LEGACY_STRATEGIES = ("vector", "graph_local", "hybrid")
 STRATEGIES = (*LEGACY_STRATEGIES, "graph_global")
@@ -335,6 +335,19 @@ def get_supported_strategies(base_url: str, timeout: float) -> tuple[str, ...]:
     return strategies
 
 
+def ingestion_query_cache_status(capabilities: dict[str, Any] | None, timeout: float) -> dict[str, Any] | None:
+    """Report whether ingestion served warm query preprocessing during the run."""
+    config = capabilities.get("config") if isinstance(capabilities, dict) else None
+    ingestion_url = config.get("ingestion_url") if isinstance(config, dict) else None
+    if not isinstance(ingestion_url, str) or not ingestion_url.strip():
+        return None
+    health = get_optional_json(ingestion_url.strip().rstrip("/") + "/healthz", timeout)
+    if not isinstance(health, dict):
+        return None
+    cache = health.get("query_cache")
+    return cache if isinstance(cache, dict) else None
+
+
 def percentile95(values: list[float]) -> float | None:
     if not values:
         return None
@@ -416,6 +429,25 @@ def main() -> int:
         help="comma-separated strategy order, e.g. vector,graph_local,hybrid",
     )
     parser.add_argument(
+        "--strategies",
+        default=None,
+        help=(
+            "comma-separated subset of advertised strategies to benchmark, "
+            "e.g. vector,hybrid; a subset makes runs comparable only within itself"
+        ),
+    )
+    parser.add_argument(
+        "--case-limit",
+        type=int,
+        default=None,
+        help="benchmark only the first N cases of the split (fast iteration)",
+    )
+    parser.add_argument(
+        "--case-ids",
+        default=None,
+        help="comma-separated case ids to benchmark, e.g. S01,M02 (fast iteration)",
+    )
+    parser.add_argument(
         "--indexing-duration-ms",
         type=float,
         default=None,
@@ -444,11 +476,38 @@ def main() -> int:
         cases = [case for case in cases if case["split"] == args.split]
     if not cases:
         parser.error(f"no cases found for split {args.split!r}")
+    available_case_count = len(cases)
+
+    requested_case_ids: tuple[str, ...] | None = None
+    if args.case_ids:
+        if args.case_limit is not None:
+            parser.error("--case-ids and --case-limit are mutually exclusive")
+        requested_case_ids = tuple(
+            item.strip() for item in args.case_ids.split(",") if item.strip()
+        )
+        if not requested_case_ids:
+            parser.error("--case-ids must list at least one case id")
+        known_ids = {case["id"] for case in cases}
+        unknown_ids = [case_id for case_id in requested_case_ids if case_id not in known_ids]
+        if unknown_ids:
+            parser.error(
+                f"--case-ids contains cases outside split {args.split!r}: {unknown_ids}"
+            )
+        by_id = {case["id"]: case for case in cases}
+        cases = [by_id[case_id] for case_id in dict.fromkeys(requested_case_ids)]
+    elif args.case_limit is not None:
+        if args.case_limit < 1:
+            parser.error("--case-limit must be positive")
+        cases = cases[:args.case_limit]
 
     try:
         strategies = get_supported_strategies(args.url, args.timeout)
     except RuntimeError as error:
         parser.error(str(error))
+    advertised_strategies = strategies
+
+    if args.strategy_order and args.strategies:
+        parser.error("--strategy-order and --strategies are mutually exclusive")
 
     if args.strategy_order:
         requested = tuple(item.strip() for item in args.strategy_order.split(",") if item.strip())
@@ -464,6 +523,16 @@ def main() -> int:
             parser.error(
                 f"--strategy-order must include every advertised strategy: {sorted(missing)}"
             )
+        strategies = requested
+    elif args.strategies:
+        requested = tuple(item.strip() for item in args.strategies.split(",") if item.strip())
+        if not requested:
+            parser.error("--strategies must list at least one strategy")
+        if len(requested) != len(set(requested)):
+            parser.error("--strategies must not contain duplicates")
+        unknown = set(requested) - set(strategies)
+        if unknown:
+            parser.error(f"--strategies contains unsupported strategies: {sorted(unknown)}")
         strategies = requested
 
     source_map = load_source_map(args.dataset)
@@ -561,6 +630,7 @@ def main() -> int:
     if isinstance(ollama_tags, dict):
         models["ollama_models"] = ollama_tags.get("models")
 
+    query_cache = ingestion_query_cache_status(capabilities, args.timeout)
     summary = {
         "schema_version": 2,
         "created_at": created_at.isoformat(),
@@ -576,6 +646,26 @@ def main() -> int:
             "calls_per_strategy": args.warmup,
             "warmup_query_case_id": cases[0]["id"],
             "excluded_from_retrieval_metrics": True,
+        },
+        "case_selection": {
+            "split": args.split,
+            "case_limit": args.case_limit,
+            "requested_case_ids": list(requested_case_ids) if requested_case_ids else None,
+            "selected_case_ids": [case["id"] for case in cases],
+            "is_full_split": len(cases) == available_case_count,
+        },
+        "strategy_selection": {
+            "advertised": list(advertised_strategies),
+            "benchmarked": list(strategies),
+            "is_subset": set(strategies) != set(advertised_strategies),
+        },
+        "query_cache": {
+            "status": query_cache,
+            "affects_retrieval_latency": True,
+            "note": (
+                "enabled: retrieval latency excludes repeated query preprocessing; "
+                "disabled or unknown: every call pays cold query preprocessing"
+            ),
         },
         "execution_order": {
             "strategies": list(strategies),

@@ -1,6 +1,7 @@
 """Generate and evaluate benchmark answers against retrieved evidence."""
 
 import argparse
+import http.client
 import json
 import math
 import os
@@ -17,7 +18,7 @@ if __package__:
 else:
     from benchmark.src.run_retrieval import get_supported_strategies
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATASETS = ROOT / "datasets"
 JUDGE_PROMPT_VERSION = "rag-answer-judge-v1"
 JUDGE_TEMPERATURE = 0.0
@@ -73,6 +74,9 @@ def post_json(url: str, payload: dict[str, Any], timeout: float, service: str) -
             f"could not reach {service}: {error.reason}") from error
     except TimeoutError as error:
         raise RuntimeError(f"{service} request timed out") from error
+    except http.client.RemoteDisconnected as error:
+        raise RuntimeError(
+            f"{service} closed the connection without a response") from error
     except json.JSONDecodeError as error:
         raise RuntimeError(f"{service} response must be valid JSON") from error
     if not isinstance(value, dict):

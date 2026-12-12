@@ -145,6 +145,58 @@ py .\benchmark\run_retrieval.py 04_legal_contracts `
 
 Без этого параметра в summary явно указано `indexing.duration_ms: null`, а retrieval-задержки остаются отдельными пер-стратегиями. Для сравнимости прогоняйте стратегии на одном наборе с одной конфигурацией и фиксируйте среды: локальное оборудование, фоновую нагрузку и размер выборки. На малой выборке p95 и медиана неустойчивы.
 
+### Быстрый цикл итераций на слабой машине
+
+Полный прогон `01_pilot_acme` по test-split стоит дорого не из-за поиска, а из-за CPU-инференса. Замер на ноутбуке без GPU (8 логических CPU, `qwen2.5:3b` в Ollama, `limit 10`, `graph_depth 2`, `repeat 3`, `warmup 1`):
+
+| Что | Вызовов | Время |
+|---|---:|---:|
+| `graph_global` (только embedding) | 63 | 0.55 с медиана, 47 с всего |
+| `vector` / `graph_local` / `hybrid` (embedding + LLM-извлечение сущностей) | 189 | ≈8.1 с медиана, 517–568 с на стратегию |
+| Весь retrieval-прогон | 252 | ≈28 мин |
+
+Из 1665 с полезного времени ≈97% приходится на извлечение сущностей из запроса: одна тёплая 3B-модель на CPU выдаёт ≈26 токенов за 4–5 с. Поэтому быстрый цикл строится на трёх вещах: меньше повторов, меньше запросов, меньше повторной предобработки.
+
+```powershell
+# 1. Дымовой прогон: 3 кейса, две стратегии, без повторов — десятки секунд
+py .\benchmark\run_retrieval.py 01_pilot_acme `
+    --split test --repeat 1 --warmup 1 `
+    --strategies vector,hybrid --case-limit 3
+
+# 2. Итерация по dev-сплиту: 6 кейсов набора вместо 21
+py .\benchmark\run_retrieval.py 01_pilot_acme --split dev --repeat 1 --warmup 1
+
+# 3. Конкретные кейсы и одна стратегия, если меняется только одна
+py .\benchmark\run_retrieval.py 01_pilot_acme `
+    --split test --strategies hybrid --case-ids S02,M02 --repeat 1
+```
+
+- `--strategies` выбирает подмножество объявленных `/v1/capabilities` стратегий. В отличие от `--strategy-order`, он не требует перечислять все: результаты подмножества сравнимы только внутри себя.
+- `--case-limit N` и `--case-ids S02,M02` сокращают выборку. Идентификаторы вне выбранного `--split` отклоняются, чтобы нельзя было случайно смешать dev и test.
+- Все три параметра попадают в summary: `case_selection` (`case_limit`, `requested_case_ids`, `selected_case_ids`, `is_full_split`) и `strategy_selection` (`advertised`, `benchmarked`, `is_subset`).
+
+Если `vector` больше не вызывает извлечение сущностей, его задержка падает до уровня `graph_global` (≈0.5 с): эмбеддинг нужен всем стратегиям, а сущности — только `graph_local` и `hybrid`.
+
+### Кеш предобработки запроса
+
+Повторы и разные стратегии шлют один и тот же текст запроса, и каждый вызов заново считает embedding и заново зовёт LLM. Кеш в `ingestion-service` убирает эту повторную работу: `repeat 3` и четыре стратегии дают ≈1 извлечение на уникальный запрос вместо 9.
+
+По умолчанию кеш выключен, чтобы задержка описывала холодный запрос. Включайте его для итераций и явно указывайте это в отчёте:
+
+```powershell
+cd ingestion-service
+$env:NEO4J_PASSWORD = "local-dev-password"
+$env:QUERY_CACHE_ENTRIES = "512"   # LRU на 512 запросов; 0 — выключено
+$env:QUERY_CACHE_TTL_SECONDS = "900"
+go run . serve
+```
+
+`run_retrieval.py` берёт `ingestion_url` из `GET /v1/capabilities` и записывает состояние кеша в `summary.json` → `query_cache.status` по данным `GET /healthz`. Если кеш включён, задержка в этом прогоне — тёплый режим, и сравнивать её с прогоном без кеша нельзя.
+
+Флаги Ollama задаёт `ingestion-service`: `OLLAMA_NUM_THREAD` (по умолчанию число логических CPU), `OLLAMA_KEEP_ALIVE` (`30m`) и `OLLAMA_QUERY_NUM_PREDICT` (`256`). Без `keep_alive` холодная загрузка модели попадает в первые вызовы каждой фазы; на этом ноутбуке она занимала ≈15 с.
+
+Ночной «научный» прогон по-прежнему выполняется полной матрицей: все объявленные стратегии, весь split, `--repeat 3 --warmup 1` и без кеша.
+
 Метрики retrieval считаются по `gold_evidence`, а ключи в JSONL и summary содержат единицу оценки и фактическое `k` (например, `chunk_precision_at_10`, `document_recall_at_10`, `graph_fact_recall_at_10`). В каждой записи также есть `metric_k`; в summary средние имеют префикс `mean_`, например `mean_document_precision_at_10`. Метрики группируются в целом и по категориям запросов.
 
 - **`chunk_precision_at_k`** — число чанков из `gold_evidence` среди первых `k` чанков, делённое на запрошенное `k`. Незаполненные позиции считаются нерелевантными; повторные чанки одного документа учитываются как отдельные чанки.
@@ -159,13 +211,13 @@ py .\benchmark\run_retrieval.py 04_legal_contracts `
 Запустите тесты расчёта метрик:
 
 ```powershell
-.\ingestion-service\.venv\Scripts\python -m unittest benchmark.test_run_retrieval
+.\ingestion-service\.venv\Scripts\python -m unittest benchmark.tests.test_run_retrieval
 ```
 
 Тесты валидатора и расчёта метрик:
 
 ```powershell
-py -m unittest benchmark.test_validate_dataset benchmark.test_run_retrieval
+py -m unittest benchmark.tests.test_validate_dataset benchmark.tests.test_run_retrieval
 ```
 
 Текущая выборка удовлетворяет минимальному порогу покрытия категорий, но остаётся небольшой и не даёт сама по себе оснований для общих или статистических выводов о стратегиях.
@@ -193,6 +245,22 @@ py .\benchmark\generate_report.py `
 
 Отчёт хранит абсолютные значения, paired-разницу к `vector`, 95% bootstrap-CI и число наблюдений. Критерий окупаемости задаётся до просмотра результатов: по умолчанию Graph/Hybrid считаются оправданными только при приросте document recall не менее 5 абсолютных процентных пунктов и росте медианной задержки не более 20%. Значения можно изменить параметрами `--quality-gain` и `--latency-increase-limit`. Этот критерий не превращает малую выборку в статистический вывод.
 
+## Графики для защиты
+
+После нескольких retrieval-прогонов постройте набор PNG-графиков:
+
+```powershell
+py .\benchmark\src\generate_charts.py `
+    .\ingestion-service\out\benchmark-results\<01>.summary.json `
+    .\ingestion-service\out\benchmark-results\<02>.summary.json `
+    --results `
+    .\ingestion-service\out\benchmark-results\<01>.jsonl `
+    .\ingestion-service\out\benchmark-results\<02>.jsonl `
+    --output-dir .\benchmark\results\plots
+```
+
+Скрипт строит grouped-bar по категориям, scatter quality-versus-latency, heatmap по датасетам и box plot fact recall на многошаговых кейсах. При передаче answer-summary дополнительно строится график abstention для `unanswerable`.
+
 ## Оценка сгенерированных ответов
 
 `POST /v1/answer` выполняет поиск и генерацию, возвращая финальный ответ вместе с фактически использованными `context`-чанками, `graph_facts`, статусами источников и метаданными генеративной модели. Runner ниже оценивает эти реальные ответы; он не создаёт фиктивные ответы. Сначала должны работать retrieval, Ollama и нужные локальные модели.
@@ -219,5 +287,5 @@ LLM-as-a-judge — автоматическая и потенциально не
 Тесты формата, пустых ответов, обеих answerability-веток и недоступного/ошибочного evaluator:
 
 ```powershell
-py -m unittest benchmark.test_run_answer_evaluation
+py -m unittest benchmark.tests.test_run_answer_evaluation
 ```
