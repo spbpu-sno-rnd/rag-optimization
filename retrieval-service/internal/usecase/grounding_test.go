@@ -103,7 +103,7 @@ func TestBuildGroundedAnswerDoesNotPublishClaimsFromMissing(t *testing.T) {
 
 func TestBuildGroundedAnswerLabelsMissingAsQuestionExcerpt(t *testing.T) {
 	answer := BuildGroundedAnswer("When did Atlas deliver? Who owns Cedar?", domain.AnswerDraft{
-		Facts:   []domain.DraftFact{{Text: "Atlas supplied processors.", ChunkIDs: []string{"a"}}},
+		Facts:   []domain.DraftFact{{Part: 1, Text: "Atlas supplied processors.", ChunkIDs: []string{"a"}}},
 		Missing: []string{"Who owns Cedar?"},
 	}, []domain.SearchResult{{ID: "a", Text: "Atlas supplied processors."}})
 	if answer.Status != domain.AnswerPartial || len(answer.Missing) != 1 || answer.Missing[0] != "Who owns Cedar?" || !strings.Contains(answer.Text, `по части вопроса «Who owns Cedar?»`) {

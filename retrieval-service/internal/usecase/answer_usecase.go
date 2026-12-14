@@ -54,6 +54,9 @@ func (u *AnswerUseCase) Answer(ctx context.Context, request SearchRequest) (doma
 	if err != nil {
 		return domain.AnswerResponse{}, fmt.Errorf("search evidence: %w", err)
 	}
+	if search.Partial && search.VectorStatus != "ok" && search.GraphStatus != "ok" {
+		return domain.AnswerResponse{}, errors.New("search evidence: no available retrieval branch")
+	}
 	contextChunks := search.Results
 	if contextChunks == nil {
 		contextChunks = []domain.SearchResult{}

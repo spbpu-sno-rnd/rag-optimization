@@ -79,6 +79,8 @@ func TestGenerateReturnsExplicitErrors(t *testing.T) {
 		wantErr string
 	}{
 		{name: "http error", status: http.StatusServiceUnavailable, body: `{"error":"model unavailable"}`, wantErr: "HTTP 503"},
+		{name: "incomplete", status: http.StatusOK, body: `{"done":false,"message":{"content":"{}"}}`, wantErr: "incomplete"},
+		{name: "length", status: http.StatusOK, body: `{"done":true,"done_reason":"length","message":{"content":"{}"}}`, wantErr: "incomplete"},
 		{name: "invalid json", status: http.StatusOK, body: "{", wantErr: "decode Ollama response"},
 		{name: "missing answer", status: http.StatusOK, body: `{"message":{}}`, wantErr: "missing message.content"},
 		{name: "trailing json", status: http.StatusOK, body: `{"message":{"content":"answer"}} {}`, wantErr: "one JSON object"},

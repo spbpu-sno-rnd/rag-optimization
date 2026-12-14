@@ -48,11 +48,10 @@ class Bot:
         chunks = {chunk["id"]: chunk for chunk in result["context"]}
         if status not in ("complete", "partial") or not result["facts"]:
             raise ValueError("invalid answer")
-        if status == "partial":
-            self.send(chat, "Частичный ответ: не все части вопроса подтверждены.")
-        for fact in result["facts"]:
-            buttons = []
-            with self.db:
+        messages = []
+        with self.db:
+            for fact in result["facts"]:
+                buttons = []
                 for citation in fact["citations"]:
                     chunk = chunks[citation["chunk_id"]]
                     if not fact["text"] or fact["text"] != citation["text"] or fact["text"] not in chunk["text"]:
@@ -64,10 +63,14 @@ class Bot:
                     buttons.append([{"text": f"Источник {len(buttons) + 1}", "callback_data": key}])
                 if not buttons:
                     raise ValueError("fact without citations")
-                self.db.execute("""DELETE FROM sources WHERE chat=? AND rowid NOT IN
-                    (SELECT rowid FROM sources WHERE chat=? ORDER BY rowid DESC LIMIT 512)""",
-                                (chat, chat))
-            self.send(chat, fact["text"], buttons)
+                messages.append((fact["text"], buttons))
+            self.db.execute("""DELETE FROM sources WHERE chat=? AND rowid NOT IN
+                (SELECT rowid FROM sources WHERE chat=? ORDER BY rowid DESC LIMIT 512)""",
+                            (chat, chat))
+        if status == "partial":
+            self.send(chat, "Частичный ответ: не все части вопроса подтверждены.")
+        for text, buttons in messages:
+            self.send(chat, text, buttons)
 
     def handle(self, update):
         if callback := update.get("callback_query"):

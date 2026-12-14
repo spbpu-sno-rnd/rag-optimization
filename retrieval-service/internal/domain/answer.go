@@ -33,6 +33,7 @@ type AnswerDraft struct {
 }
 
 type DraftFact struct {
+	Part     int      `json:"part,omitempty"`
 	Text     string   `json:"text"`
 	ChunkIDs []string `json:"chunk_ids"`
 }

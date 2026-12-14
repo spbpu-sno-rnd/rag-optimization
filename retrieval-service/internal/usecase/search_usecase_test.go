@@ -495,3 +495,18 @@ func TestAnswerUseCaseMalformedDraftIsGenerationError(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswerNoAvailableSearchBranch(t *testing.T) {
+	generator := &testAnswerGenerator{answer: GeneratedAnswer{Text: `{"facts":[],"missing":[]}`}}
+	search := searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
+		return domain.SearchResponse{VectorStatus: "error", GraphStatus: "skipped", Partial: true}, nil
+	})
+	uc, err := NewAnswerUseCase(search, generator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = uc.Answer(context.Background(), SearchRequest{Query: "Question?"})
+	if err == nil || errors.Is(err, ErrGenerationFailed) || generator.calls != 0 {
+		t.Fatalf("err=%v generation calls=%d", err, generator.calls)
+	}
+}

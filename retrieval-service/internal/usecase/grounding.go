@@ -1,6 +1,7 @@
 package usecase
 
 import (
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,6 +10,23 @@ import (
 )
 
 const insufficientDataText = "В доступных документах недостаточно данных для ответа."
+
+// Split only explicit follow-up questions; a conjunction joining nouns is not a new task.
+var followUpQuestion = regexp.MustCompile(`(?i)(?:\?\s+|,?\s+(?:and|и|а)\s+)(who|which|what|where|when|why|how|кто|что|где|когда|какой|какая|какие|сколько|как)\s+`)
+
+func QuestionParts(query string) []string {
+	var parts []string
+	start := 0
+	for _, match := range followUpQuestion.FindAllStringSubmatchIndex(query, -1) {
+		end := match[0]
+		if query[end] == '?' {
+			end++
+		}
+		parts = append(parts, strings.TrimSpace(query[start:end]))
+		start = match[2]
+	}
+	return append(parts, strings.TrimSpace(query[start:]))
+}
 
 // BuildGroundedAnswer accepts only verbatim facts supported by every referenced chunk.
 // The legacy answer field stays plain text. Clients resolve citations in context.
@@ -28,9 +46,19 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 		}
 		byID[chunk.ID] = chunk
 	}
-	names := queryNames(query)
+	parts := QuestionParts(query)
+	covered := make([]bool, len(parts))
 	rejected := false
 	for _, fact := range draft.Facts {
+		part := fact.Part
+		if len(parts) == 1 && part == 0 {
+			part = 1
+		}
+		if part < 1 || part > len(parts) {
+			rejected = true
+			continue
+		}
+		names := queryNames(parts[part-1])
 		text := strings.TrimSpace(fact.Text)
 		if text == "" || len(fact.ChunkIDs) == 0 || !mentionsQueryName(text, names) {
 			rejected = true
@@ -56,6 +84,7 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 			rejected = true
 			continue
 		}
+		covered[part-1] = true
 		answer.Facts = append(answer.Facts, domain.AnswerFact{Text: text, Citations: citations})
 	}
 	seenMissing := make(map[string]bool)
@@ -69,6 +98,13 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 		if missing != "" && !seenMissing[missing] {
 			answer.Missing = append(answer.Missing, missing)
 			seenMissing[missing] = true
+		}
+	}
+	if len(parts) > 1 {
+		for i, part := range parts {
+			if !covered[i] && !seenMissing[part] {
+				answer.Missing = append(answer.Missing, part)
+			}
 		}
 	}
 	if rejected {

@@ -29,8 +29,8 @@ func TestPilotAnswer(t *testing.T) {
 	search := searcherFunc(func(context.Context, usecase.SearchRequest) (domain.SearchResponse, error) {
 		return domain.SearchResponse{Results: chunks}, nil
 	})
-	atlas := domain.DraftFact{Text: "Atlas Components supplied processors to Orbit.", ChunkIDs: []string{chunks[0].ID}}
-	cedar := domain.DraftFact{Text: "Cedar Plastics supplied protective cases to Acme for Aurora.", ChunkIDs: []string{chunks[1].ID}}
+	atlas := domain.DraftFact{Part: 1, Text: "Atlas Components supplied processors to Orbit.", ChunkIDs: []string{chunks[0].ID}}
+	cedar := domain.DraftFact{Part: 2, Text: "Cedar Plastics supplied protective cases to Acme for Aurora.", ChunkIDs: []string{chunks[1].ID}}
 	route := domain.DraftFact{Text: "Harbor Logistics operates at Riverton Port and collects battery shipments there.", ChunkIDs: []string{chunks[2].ID}}
 	d02 := "Who supplied processors for Acme's Orbit tablet, and who supplied protective cases for Aurora?"
 	for _, tc := range []struct {
@@ -39,8 +39,10 @@ func TestPilotAnswer(t *testing.T) {
 		want                []domain.DraftFact
 	}{
 		{"D02", d02, "complete", []domain.DraftFact{atlas, cedar}, []domain.DraftFact{atlas, cedar}},
-		{"partial ID", d02, "partial", []domain.DraftFact{atlas, {Text: cedar.Text, ChunkIDs: []string{"invented"}}}, []domain.DraftFact{atlas}},
-		{"partial quote", d02, "partial", []domain.DraftFact{atlas, {Text: "Orbit supplied Cedar.", ChunkIDs: cedar.ChunkIDs}}, []domain.DraftFact{atlas}},
+		{"omitted Aurora", d02, "partial", []domain.DraftFact{atlas}, []domain.DraftFact{atlas}},
+		{"omitted Orbit", d02, "partial", []domain.DraftFact{cedar}, []domain.DraftFact{cedar}},
+		{"partial ID", d02, "partial", []domain.DraftFact{atlas, {Part: 2, Text: cedar.Text, ChunkIDs: []string{"invented"}}}, []domain.DraftFact{atlas}},
+		{"partial quote", d02, "partial", []domain.DraftFact{atlas, {Part: 2, Text: "Orbit supplied Cedar.", ChunkIDs: cedar.ChunkIDs}}, []domain.DraftFact{atlas}},
 		{"N04", "Through which port did Atlas Components ship processors to Orbit?", "insufficient_data", []domain.DraftFact{route}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -51,3 +51,13 @@ class BotTest(unittest.TestCase):
         facts = [{"text": quote, "citations": [{"chunk_id": name, "text": quote}]}
                  for name, quote in EXPECTED.items()]
         open_sources({"status": "complete", "context": chunks, "facts": facts}, documents)
+
+    def test_bad_second_citation_sends_only_error_and_saves_nothing(self):
+        chunk = {"id": "a", "text": "Atlas supplied processors."}
+        self.answer.return_value = {"status": "partial", "context": [chunk],
+            "facts": [{"text": chunk["text"], "citations": [{"chunk_id": cid, "text": chunk["text"]}]}
+                      for cid in ("a", "foreign")]}
+        self.message("Question?")
+        self.assertEqual(self.api.call_count, 1)
+        self.assertIn("без проверяемых источников", self.api.call_args.args[1]["text"])
+        self.assertEqual(self.bot.db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 0)
