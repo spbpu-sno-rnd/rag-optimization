@@ -44,6 +44,7 @@ func searchStopped(ctx context.Context, retrievalURL string) error {
 }
 
 func rebuild(ctx context.Context, c config, model *modelClient, aliases map[string]string, input, output string) error {
+	defer stageTimer("indexing_total")()
 	if err := searchStopped(ctx, c.RetrievalURL); err != nil {
 		return err
 	}

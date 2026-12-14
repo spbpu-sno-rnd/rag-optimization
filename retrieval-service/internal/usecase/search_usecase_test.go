@@ -151,7 +151,7 @@ func TestAnswerUseCaseReturnsGeneratedAnswerWithExactSearchContext(t *testing.T)
 	})
 	generator := &testAnswerGenerator{
 		answer: GeneratedAnswer{
-			Text: "Acme partnered with Northstar.",
+			Text: `{"facts":[{"text":"Acme partnered with Northstar.","chunk_ids":["chunk-1"]}],"missing":[]}`,
 			Metadata: domain.GenerationMetadata{
 				Model: "qwen2.5:3b", ModelVersion: "qwen2.5:3b",
 				PromptVersion: "rag-answer-v1", Temperature: 0,
@@ -169,7 +169,7 @@ func TestAnswerUseCaseReturnsGeneratedAnswerWithExactSearchContext(t *testing.T)
 	if err != nil {
 		t.Fatalf("Answer() error = %v", err)
 	}
-	if got.Query != "Who partnered with Acme?" || got.Answer != generator.answer.Text ||
+	if got.Query != "Who partnered with Acme?" || got.Answer != "Acme partnered with Northstar." ||
 		!reflect.DeepEqual(got.Context, searchResponse.Results) ||
 		!reflect.DeepEqual(got.GraphFacts, searchResponse.GraphFacts) ||
 		got.Partial != searchResponse.Partial || got.VectorStatus != "ok" || got.GraphStatus != "error" {
@@ -477,5 +477,21 @@ func TestHybridFailsWhenBothSourcesFail(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "Qdrant unavailable") || !strings.Contains(err.Error(), "Neo4j unavailable") {
 		t.Fatalf("Search() error = %v, want both source errors", err)
+	}
+}
+
+func TestAnswerUseCaseMalformedDraftIsGenerationError(t *testing.T) {
+	for _, raw := range []string{"not JSON", "{}", `{"facts":[]}`, `{"facts":[],"missing":[]}{ }`} {
+		generator := &testAnswerGenerator{answer: GeneratedAnswer{Text: raw}}
+		uc, err := NewAnswerUseCase(searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
+			return domain.SearchResponse{}, nil
+		}), generator)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = uc.Answer(context.Background(), SearchRequest{Query: "Question?"})
+		if !errors.Is(err, ErrGenerationFailed) {
+			t.Errorf("draft %q: %v", raw, err)
+		}
 	}
 }

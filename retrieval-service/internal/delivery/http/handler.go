@@ -11,6 +11,7 @@ import (
 	"runtime/debug"
 
 	"retrieval-service/internal/domain"
+	"retrieval-service/internal/timing"
 	"retrieval-service/internal/usecase"
 )
 
@@ -118,6 +119,7 @@ func (h *Handler) Search(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) Answer(w http.ResponseWriter, r *http.Request) {
+	defer timing.Stage("answer_http_total")()
 	body, ok := decodeSearchRequest(w, r)
 	if !ok {
 		return

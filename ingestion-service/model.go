@@ -79,6 +79,7 @@ func (m *modelClient) count(ctx context.Context, text string) (int, error) {
 }
 
 func (m *modelClient) embed(ctx context.Context, text, kind string) ([]float32, error) {
+	defer stageTimer("embedding")()
 	var result struct {
 		Embedding []float32 `json:"embedding"`
 	}
@@ -98,6 +99,7 @@ func (m *modelClient) embed(ctx context.Context, text, kind string) ([]float32, 
 }
 
 func (m *modelClient) extract(ctx context.Context, text string, query bool) (extraction, error) {
+	defer stageTimer("entity_extraction")()
 	prompt := "Extract explicitly mentioned named entities and directed semantic relationships supported by the text. Return only JSON. Never infer a relationship that is not stated. relation_type is a short lowercase snake_case predicate. If none are present, return empty arrays."
 	if query {
 		prompt = "Extract explicitly mentioned named entities from this search query. Return only JSON with entities array and empty relations array. If none, return empty arrays."

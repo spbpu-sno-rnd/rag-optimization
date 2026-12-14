@@ -1146,3 +1146,15 @@ RETURN source.name, relation.relation_type, target.name, relation.source_chunk_i
 ```
 
 Официально ingestion в текущей реализации принимает только `.txt`, `.md` и `.markdown`. Остальные форматы должны быть нормализованы до запуска rebuild.
+
+## Ответ с источниками и Telegram
+
+Поднимите обработчик моделей, ingestion, Ollama и хранилища по [инструкции стенда](ingestion-service/README.md).
+Для пилота используйте отдельные экземпляры Neo4j/Qdrant и корпус `benchmark/datasets/01_pilot_acme/corpus`; **не запускайте rebuild по адресам общего стенда**.
+С уже подготовленным индексом пересборка для бота не нужна. Из `retrieval-service` запустите `go run ./cmd/server` с `NEO4J_PASSWORD` и адресами вашего стенда в окружении. [Контракт ответа и настройки Ollama](retrieval-service/docs/search-api.md).
+
+В другом терминале из корня: `python telegram-bot/bot.py` (Python 3.10+, стандартная библиотека). Предварительно задайте `TELEGRAM_BOT_TOKEN` через окружение; `RETRIEVAL_URL` по умолчанию равен `http://127.0.0.1:8080`. Используется long polling, без webhook. Отправьте вопрос или сначала `/strategy vector` (также `hybrid`, `graph_local`, `graph_global`). Кнопка «Источник» присылает текст чанка именно из этого ответа. Стратегия и последние 512 источников на чат сохраняются после перезапуска в SQLite (`BOT_STATE_DB`, по умолчанию `~/.edinorag-bot.sqlite3`); файл содержит фрагменты документов.
+
+**Проверка изолированного пилота.** Из корня: `python telegram-bot/check_pilot.py --url http://127.0.0.1:8080 --strategy hybrid`. Скрипт только читает: отдельно вызывает search, проверяет факты answer и соответствие открываемого чанка корпусу D02/N04. Не индексирует данные. Локальные тесты бота: `python -B -m unittest discover -s telegram-bot`.
+
+**Замеры.** Для ingestion и retrieval установите `RAG_STAGE_TIMINGS=1` до запуска. В stderr появятся строки `stage_timing` с `duration_us`: `indexing_total` при отдельной пилотной индексации; `embedding`, `entity_extraction` при обращении к моделям; `qdrant_search`, `neo4j_search` / `neo4j_global_search`, `generation`, `answer_http_total` при запросах. Скрипт дополнительно показывает клиентскую задержку (без доставки Telegram). Прогоняйте по одному запросу без фоновой нагрузки, отдельно холодный и повторные, записывайте стратегию, модель и состояние кеша. Пропущенный этап не равен нулевой задержке; wall time параллельных веток не суммируется. Таймеры включают ошибки: сопоставляйте с HTTP-статусом.

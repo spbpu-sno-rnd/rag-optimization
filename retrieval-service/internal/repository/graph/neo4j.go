@@ -9,6 +9,7 @@ import (
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 
 	"retrieval-service/internal/domain"
+	"retrieval-service/internal/timing"
 )
 
 const localSearchQuery = `
@@ -88,6 +89,7 @@ func (n *Neo4j) CheckConnectivity(ctx context.Context) error {
 }
 
 func (n *Neo4j) Search(ctx context.Context, entities []string, depth, limit int) (domain.GraphSearchResults, error) {
+	defer timing.Stage("neo4j_search")()
 	session := n.driver.NewSession(ctx, neo4j.SessionConfig{
 		AccessMode:   neo4j.AccessModeRead,
 		DatabaseName: n.database,
@@ -200,6 +202,7 @@ func (n *Neo4j) Search(ctx context.Context, entities []string, depth, limit int)
 }
 
 func (n *Neo4j) SearchGlobal(ctx context.Context, embedding []float32, limit int) (domain.GraphSearchResults, error) {
+	defer timing.Stage("neo4j_global_search")()
 	if len(embedding) != domain.EmbeddingDimension {
 		return domain.GraphSearchResults{}, fmt.Errorf("global graph search embedding has dimension %d, want %d", len(embedding), domain.EmbeddingDimension)
 	}

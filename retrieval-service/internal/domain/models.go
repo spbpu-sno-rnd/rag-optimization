@@ -58,6 +58,9 @@ type GenerationMetadata struct {
 }
 
 type AnswerResponse struct {
+	Status       AnswerStatus       `json:"status"`
+	Facts        []AnswerFact       `json:"facts"`
+	Missing      []string           `json:"missing"`
 	Query        string             `json:"query"`
 	Answer       string             `json:"answer"`
 	Context      []SearchResult     `json:"context"`

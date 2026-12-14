@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"retrieval-service/internal/domain"
+	"retrieval-service/internal/timing"
 )
 
 const maxResponseBodySize = 16 << 20
@@ -74,6 +75,7 @@ func (q *Qdrant) CheckCollection(ctx context.Context) error {
 }
 
 func (q *Qdrant) Search(ctx context.Context, embedding []float32, limit int) ([]domain.SearchResult, error) {
+	defer timing.Stage("qdrant_search")()
 	body, err := json.Marshal(queryRequest{Query: embedding, Limit: limit, WithPayload: true})
 	if err != nil {
 		return nil, fmt.Errorf("encode Qdrant query: %w", err)
