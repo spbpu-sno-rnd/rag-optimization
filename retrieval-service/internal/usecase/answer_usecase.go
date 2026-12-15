@@ -2,7 +2,6 @@ package usecase
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,7 +19,7 @@ type Searcher interface {
 }
 
 type GeneratedAnswer struct {
-	Text     string
+	Draft    domain.AnswerDraft
 	Metadata domain.GenerationMetadata
 }
 
@@ -70,11 +69,7 @@ func (u *AnswerUseCase) Answer(ctx context.Context, request SearchRequest) (doma
 		return domain.AnswerResponse{}, fmt.Errorf("%w: %w", ErrGenerationFailed, err)
 	}
 
-	var draft domain.AnswerDraft
-	if err := json.Unmarshal([]byte(generated.Text), &draft); err != nil || draft.Facts == nil || draft.Missing == nil {
-		return domain.AnswerResponse{}, fmt.Errorf("%w: invalid structured draft", ErrGenerationFailed)
-	}
-	grounded := BuildGroundedAnswer(request.Query, draft, contextChunks)
+	grounded := BuildGroundedAnswer(request.Query, generated.Draft, contextChunks)
 	return domain.AnswerResponse{
 		Status:       grounded.Status,
 		Facts:        grounded.Facts,

@@ -43,12 +43,12 @@ func TestGenerateSendsContextAndReturnsModelMetadata(t *testing.T) {
 		if err := json.Unmarshal([]byte(body.Messages[1].Content), &input); err != nil {
 			t.Fatalf("decode user prompt: %v", err)
 		}
-		if input.Query != "Where did Acme launch?" || len(input.Context) != 1 ||
-			input.Context[0].ID != "chunk-1" || len(input.GraphFacts) != 1 {
+		if len(input.GraphFacts) != 1 || len(input.Questions) != 1 || input.Questions[0].Text != "Where did Acme launch?" || len(input.Passages) != 1 ||
+			input.Passages[0].ID != 1 || input.Passages[0].Text != "Acme launched in 2024." {
 			t.Fatalf("user prompt = %#v", input)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"qwen2.5:3b","message":{"content":"Acme launched in 2024."}}`))
+		_, _ = w.Write([]byte(`{"model":"qwen2.5:3b","message":{"content":"{\"selections\":[{\"question\":1,\"passage\":1}]}"}}`))
 	}))
 	defer server.Close()
 
@@ -65,7 +65,7 @@ func TestGenerateSendsContextAndReturnsModelMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate() error = %v", err)
 	}
-	if got.Text != "Acme launched in 2024." || got.Metadata.Model != "qwen2.5:3b" ||
+	if len(got.Draft.Facts) != 1 || got.Draft.Facts[0].Text != "Acme launched in 2024." || got.Draft.Facts[0].ChunkIDs[0] != "chunk-1" || got.Metadata.Model != "qwen2.5:3b" ||
 		got.Metadata.ModelVersion != "qwen2.5:3b" || got.Metadata.PromptVersion != PromptVersion {
 		t.Fatalf("Generate() = %#v", got)
 	}
@@ -81,6 +81,7 @@ func TestGenerateReturnsExplicitErrors(t *testing.T) {
 		{name: "http error", status: http.StatusServiceUnavailable, body: `{"error":"model unavailable"}`, wantErr: "HTTP 503"},
 		{name: "incomplete", status: http.StatusOK, body: `{"done":false,"message":{"content":"{}"}}`, wantErr: "incomplete"},
 		{name: "length", status: http.StatusOK, body: `{"done":true,"done_reason":"length","message":{"content":"{}"}}`, wantErr: "incomplete"},
+		{name: "malformed selection", status: 200, body: `{"message":{"content":"{}"}}`, wantErr: "invalid passage selection"},
 		{name: "invalid json", status: http.StatusOK, body: "{", wantErr: "decode Ollama response"},
 		{name: "missing answer", status: http.StatusOK, body: `{"message":{}}`, wantErr: "missing message.content"},
 		{name: "trailing json", status: http.StatusOK, body: `{"message":{"content":"answer"}} {}`, wantErr: "one JSON object"},

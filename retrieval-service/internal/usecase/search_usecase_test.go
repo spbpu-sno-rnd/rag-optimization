@@ -151,7 +151,7 @@ func TestAnswerUseCaseReturnsGeneratedAnswerWithExactSearchContext(t *testing.T)
 	})
 	generator := &testAnswerGenerator{
 		answer: GeneratedAnswer{
-			Text: `{"facts":[{"text":"Acme partnered with Northstar.","chunk_ids":["chunk-1"]}],"missing":[]}`,
+			Draft: domain.AnswerDraft{Facts: []domain.DraftFact{{Text: "Acme partnered with Northstar.", ChunkIDs: []string{"chunk-1"}}}},
 			Metadata: domain.GenerationMetadata{
 				Model: "qwen2.5:3b", ModelVersion: "qwen2.5:3b",
 				PromptVersion: "rag-answer-v1", Temperature: 0,
@@ -480,24 +480,8 @@ func TestHybridFailsWhenBothSourcesFail(t *testing.T) {
 	}
 }
 
-func TestAnswerUseCaseMalformedDraftIsGenerationError(t *testing.T) {
-	for _, raw := range []string{"not JSON", "{}", `{"facts":[]}`, `{"facts":[],"missing":[]}{ }`} {
-		generator := &testAnswerGenerator{answer: GeneratedAnswer{Text: raw}}
-		uc, err := NewAnswerUseCase(searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
-			return domain.SearchResponse{}, nil
-		}), generator)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = uc.Answer(context.Background(), SearchRequest{Query: "Question?"})
-		if !errors.Is(err, ErrGenerationFailed) {
-			t.Errorf("draft %q: %v", raw, err)
-		}
-	}
-}
-
 func TestAnswerNoAvailableSearchBranch(t *testing.T) {
-	generator := &testAnswerGenerator{answer: GeneratedAnswer{Text: `{"facts":[],"missing":[]}`}}
+	generator := &testAnswerGenerator{answer: GeneratedAnswer{}}
 	search := searcherFuncForTest(func(context.Context, SearchRequest) (domain.SearchResponse, error) {
 		return domain.SearchResponse{VectorStatus: "error", GraphStatus: "skipped", Partial: true}, nil
 	})

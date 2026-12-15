@@ -1,0 +1,26 @@
+name: edinorag-grounded-pilot
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    ports:
+      - "127.0.0.1:16333:6333"
+    volumes:
+      - pilot_qdrant:/qdrant/storage
+  neo4j:
+    image: neo4j:5.26-community
+    environment:
+      NEO4J_AUTH: "neo4j/${NEO4J_PASSWORD:?set a pilot-only password}"
+    ports:
+      - "127.0.0.1:17687:7687"
+    volumes:
+      - pilot_graph:/data
+  ollama:
+    image: ollama/ollama:0.6.8
+    ports:
+      - "127.0.0.1:21434:11434"
+    volumes:
+      - pilot_models:/root/.ollama
+volumes:
+  pilot_qdrant:
+  pilot_graph:
+  pilot_models:
