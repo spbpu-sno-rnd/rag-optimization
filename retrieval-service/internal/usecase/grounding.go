@@ -12,7 +12,7 @@ import (
 const insufficientDataText = "В доступных документах недостаточно данных для ответа."
 
 // Split only explicit follow-up questions; a conjunction joining nouns is not a new task.
-var followUpQuestion = regexp.MustCompile(`(?i)(?:\?\s+|,?\s+(?:and|и|а)\s+)(who|which|what|where|when|why|how|кто|что|где|когда|какой|какая|какие|сколько|как)\s+`)
+var followUpQuestion = regexp.MustCompile(`(?i)(?:\?\s+|,?\s+(?:and|и|а)\s+)(who|which|what|where|when|why|how|(?:later|then)\s+[a-z]+ed|кто|что|где|когда|какой|какая|какие|сколько|как)\s+`)
 
 func QuestionParts(query string) []string {
 	var parts []string
@@ -47,7 +47,7 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 		byID[chunk.ID] = chunk
 	}
 	parts := QuestionParts(query)
-	covered := make([]bool, len(parts))
+	verified := make([][]domain.AnswerFact, len(parts))
 	rejected := false
 	for _, fact := range draft.Facts {
 		part := fact.Part
@@ -58,9 +58,8 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 			rejected = true
 			continue
 		}
-		names := queryNames(parts[part-1])
 		text := strings.TrimSpace(fact.Text)
-		if text == "" || len(fact.ChunkIDs) == 0 || !mentionsQueryName(text, names) {
+		if text == "" || len(fact.ChunkIDs) == 0 {
 			rejected = true
 			continue
 		}
@@ -84,10 +83,23 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 			rejected = true
 			continue
 		}
-		covered[part-1] = true
-		answer.Facts = append(answer.Facts, domain.AnswerFact{Text: text, Citations: citations})
+		verified[part-1] = append(verified[part-1], domain.AnswerFact{Text: text, Citations: citations})
+	}
+	// Only verified citations can connect a second sentence to the requested subject.
+	for i, facts := range verified {
+		valid, complete := relevantEvidence(parts[i], facts, chunks)
+		if len(valid) < len(facts) {
+			rejected = true
+		}
+		if !complete && (len(parts) > 1 || len(valid) > 0) {
+			answer.Missing = append(answer.Missing, parts[i])
+		}
+		answer.Facts = append(answer.Facts, valid...)
 	}
 	seenMissing := make(map[string]bool)
+	for _, part := range answer.Missing {
+		seenMissing[part] = true
+	}
 	invalidMissing := false
 	for _, missing := range draft.Missing {
 		missing = strings.TrimSpace(missing)
@@ -98,13 +110,6 @@ func BuildGroundedAnswer(query string, draft domain.AnswerDraft, chunks []domain
 		if missing != "" && !seenMissing[missing] {
 			answer.Missing = append(answer.Missing, missing)
 			seenMissing[missing] = true
-		}
-	}
-	if len(parts) > 1 {
-		for i, part := range parts {
-			if !covered[i] && !seenMissing[part] {
-				answer.Missing = append(answer.Missing, part)
-			}
 		}
 	}
 	if rejected {

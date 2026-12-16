@@ -4,40 +4,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strconv"
+	"strings"
+
 	"retrieval-service/internal/domain"
 	"retrieval-service/internal/usecase"
-	"strings"
 )
 
-type question struct {
-	Number int    `json:"number"`
-	Text   string `json:"text"`
-}
-type passage struct {
-	ID      int    `json:"id"`
-	Text    string `json:"text"`
-	chunkID string
-}
 type promptInput struct {
-	Questions  []question         `json:"questions"`
-	Passages   []passage          `json:"passages"`
-	GraphFacts []domain.GraphFact `json:"graph_facts,omitempty"`
+	Passages  []map[string]map[int]string `json:"passages"`
+	Questions map[string]string           `json:"questions"`
+	sentences []domain.DraftFact
 }
 
 // Split at sentence-ending whitespace or a line break, never inside a decimal.
-// Preserve the exact text: a selected sentence must still pass server-side grounding.
 var passageBreak = regexp.MustCompile(`[.!?]\s+|[\r\n]+`)
 
 func selectionPrompt(query string, chunks []domain.SearchResult) promptInput {
-	input := promptInput{Passages: []passage{}}
+	input := promptInput{Questions: make(map[string]string), Passages: []map[string]map[int]string{}}
 	for i, part := range usecase.QuestionParts(query) {
-		input.Questions = append(input.Questions, question{i + 1, part})
+		input.Questions[strconv.Itoa(i+1)] = part
 	}
 	for _, chunk := range chunks {
+		sentences := make(map[int]string)
 		add := func(text string) {
 			text = strings.TrimSpace(text)
 			if text != "" && !strings.HasPrefix(text, "# ") {
-				input.Passages = append(input.Passages, passage{len(input.Passages) + 1, text, chunk.ID})
+				input.sentences = append(input.sentences, domain.DraftFact{Text: text, ChunkIDs: []string{chunk.ID}})
+				sentences[len(input.sentences)] = text
 			}
 		}
 		start := 0
@@ -50,35 +44,51 @@ func selectionPrompt(query string, chunks []domain.SearchResult) promptInput {
 			start = boundary[1]
 		}
 		add(chunk.Text[start:])
+		if len(sentences) > 0 {
+			input.Passages = append(input.Passages, map[string]map[int]string{chunk.Metadata["title"]: sentences})
+		}
 	}
 	return input
 }
 
-func (input promptInput) resolve(raw string) (domain.AnswerDraft, error) {
-	var response struct {
-		Selections []struct {
-			Question int `json:"question"`
-			Passage  int `json:"passage"`
-		} `json:"selections"`
+func (input promptInput) schema() map[string]any {
+	properties := make(map[string]any)
+	keys := make([]string, len(input.Questions))
+	for i := range keys {
+		keys[i] = strconv.Itoa(i + 1)
+		properties[keys[i]] = map[string]any{"type": "array", "items": map[string]string{"type": "integer"}}
 	}
-	if err := json.Unmarshal([]byte(raw), &response); err != nil || response.Selections == nil {
+	return map[string]any{"type": "object", "properties": properties, "required": keys}
+}
+
+func (input promptInput) resolve(raw string) (domain.AnswerDraft, error) {
+	var choices map[string][]int
+	if err := json.Unmarshal([]byte(raw), &choices); err != nil || len(choices) != len(input.Questions) {
 		return domain.AnswerDraft{}, fmt.Errorf("invalid passage selection")
 	}
-	draft := domain.AnswerDraft{Facts: []domain.DraftFact{}, Missing: []string{}}
-	seen := make(map[[2]int]bool)
-	for _, choice := range response.Selections {
-		key := [2]int{choice.Question, choice.Passage}
-		if seen[key] {
-			continue
+	var draft domain.AnswerDraft
+	for part := 1; part <= len(input.Questions); part++ {
+		key := strconv.Itoa(part)
+		if choices[key] == nil {
+			return domain.AnswerDraft{}, fmt.Errorf("invalid passage selection for question %d", part)
 		}
-		seen[key] = true
-		if choice.Question < 1 || choice.Question > len(input.Questions) || choice.Passage < 1 || choice.Passage > len(input.Passages) {
-			// Leave invalid selections unsupported so grounding can preserve other valid parts.
-			draft.Facts = append(draft.Facts, domain.DraftFact{})
-			continue
+		seen := make(map[int]bool)
+		var selected []domain.DraftFact
+		for _, id := range choices[key] {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			if id < 1 || id > len(input.sentences) {
+				// Do not treat an invented ID as a legitimate abstention.
+				draft.Facts = append(draft.Facts, domain.DraftFact{})
+				continue
+			}
+			fact := input.sentences[id-1]
+			fact.Part = part
+			selected = append(selected, fact)
 		}
-		p := input.Passages[choice.Passage-1]
-		draft.Facts = append(draft.Facts, domain.DraftFact{Part: choice.Question, Text: p.Text, ChunkIDs: []string{p.chunkID}})
+		draft.Facts = append(draft.Facts, usecase.LinkEvidence(input.Questions[key], selected, input.sentences)...)
 	}
 	return draft, nil
 }

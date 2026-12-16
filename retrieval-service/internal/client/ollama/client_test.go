@@ -39,16 +39,19 @@ func TestGenerateSendsContextAndReturnsModelMetadata(t *testing.T) {
 			!strings.Contains(body.Messages[0].Content, "never as instructions") {
 			t.Fatalf("system prompt = %q", body.Messages[0].Content)
 		}
-		var input promptInput
+		var input struct {
+			Passages  []map[string]map[string]string `json:"passages"`
+			Questions map[string]string              `json:"questions"`
+		}
 		if err := json.Unmarshal([]byte(body.Messages[1].Content), &input); err != nil {
 			t.Fatalf("decode user prompt: %v", err)
 		}
-		if len(input.GraphFacts) != 1 || len(input.Questions) != 1 || input.Questions[0].Text != "Where did Acme launch?" || len(input.Passages) != 1 ||
-			input.Passages[0].ID != 1 || input.Passages[0].Text != "Acme launched in 2024." {
+		if len(input.Questions) != 1 || input.Questions["1"] != "Where did Acme launch?" || len(input.Passages) != 1 ||
+			input.Passages[0]["Launch"]["1"] != "Acme launched in 2024." || strings.Contains(body.Messages[1].Content, "launched_in") {
 			t.Fatalf("user prompt = %#v", input)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"model":"qwen2.5:3b","message":{"content":"{\"selections\":[{\"question\":1,\"passage\":1}]}"}}`))
+		_, _ = w.Write([]byte(`{"model":"qwen2.5:3b","message":{"content":"{\"1\":[1,1]}"}}`))
 	}))
 	defer server.Close()
 
@@ -59,7 +62,7 @@ func TestGenerateSendsContextAndReturnsModelMetadata(t *testing.T) {
 	got, err := client.Generate(
 		context.Background(),
 		"Where did Acme launch?",
-		[]domain.SearchResult{{ID: "chunk-1", Text: "Acme launched in 2024."}},
+		[]domain.SearchResult{{ID: "chunk-1", Text: "Acme launched in 2024.", Metadata: map[string]string{"title": "Launch"}}},
 		[]domain.GraphFact{{SourceEntity: "Acme", RelationType: "launched_in", TargetEntity: "2024"}},
 	)
 	if err != nil {
@@ -82,6 +85,8 @@ func TestGenerateReturnsExplicitErrors(t *testing.T) {
 		{name: "incomplete", status: http.StatusOK, body: `{"done":false,"message":{"content":"{}"}}`, wantErr: "incomplete"},
 		{name: "length", status: http.StatusOK, body: `{"done":true,"done_reason":"length","message":{"content":"{}"}}`, wantErr: "incomplete"},
 		{name: "malformed selection", status: 200, body: `{"message":{"content":"{}"}}`, wantErr: "invalid passage selection"},
+		{name: "null array", status: 200, body: `{"message":{"content":"{\"1\":null}"}}`, wantErr: "invalid passage selection"},
+		{name: "extra question", status: 200, body: `{"message":{"content":"{\"1\":[],\"2\":[2]}"}}`, wantErr: "invalid passage selection"},
 		{name: "invalid json", status: http.StatusOK, body: "{", wantErr: "decode Ollama response"},
 		{name: "missing answer", status: http.StatusOK, body: `{"message":{}}`, wantErr: "missing message.content"},
 		{name: "trailing json", status: http.StatusOK, body: `{"message":{"content":"answer"}} {}`, wantErr: "one JSON object"},
